@@ -1,0 +1,64 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Runs the tests of the module parcelport_blackhole. No card is needed: the
+# localities share files that take the place of the card's memory.
+#
+# Changes are tested with the commit of HPX that is set in CMakeLists.txt. The
+# nightly run uses the master branch of HPX, to find changes there that break the
+# module.
+
+name: Linux CI (Parcelport)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install dependencies
+      shell: bash
+      run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-all-dev libhwloc-dev
+    - name: Configure
+      shell: bash
+      run: |
+          cmake \
+              -S . \
+              -B build \
+              -GNinja \
+              -DCMAKE_BUILD_TYPE=Debug \
+              ${{ github.event_name == 'schedule' && '-DHPX_COMMIT=master' || '' }} \
+              -DHPX_WITH_TENSIX=OFF \
+              -DHPX_WITH_MALLOC=system \
+              -DHPX_WITH_FETCH_ASIO=ON \
+              -DHPX_WITH_ASIO_TAG=asio-1-34-2 \
+              -DHPX_WITH_PARCELPORT_COUNTERS=ON \
+              -DHPX_WITH_EXAMPLES=OFF \
+              -DHPX_WITH_TESTS=ON \
+              -DHPX_WITH_TESTS_HEADERS=ON \
+              -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=2 \
+              -DHPX_WITH_COMPILER_WARNINGS=ON \
+              -DHPX_WITH_COMPILER_WARNINGS_AS_ERRORS=ON \
+              -DHPX_WITH_VERIFY_LOCKS=ON \
+              -DHPX_WITH_VERIFY_LOCKS_BACKTRACE=ON \
+              -DHPX_WITH_CHECK_MODULE_DEPENDENCIES=ON
+    - name: Build and test
+      shell: bash
+      run: cmake --build build --target check
