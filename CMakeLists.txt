@@ -66,9 +66,9 @@ if(test_targets)
   string(REPLACE ";" "|" modules "${modules}")
   add_custom_target(
     check
-    COMMAND "${CMAKE_CTEST_COMMAND}" --build-config $<CONFIG>
-            --output-on-failure --no-tests=error --tests-regex
-            "[.]modules[.](${modules})[.]"
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}" --build-config $<CONFIG> --output-on-failure
+      --no-tests=error --tests-regex "[.]modules[.](${modules})[.]"
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
     USES_TERMINAL VERBATIM
   )
