@@ -1,0 +1,36 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Checks the copyright and license information of all files, as HPX does
+
+name: REUSE
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  reuse-lint:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+
+    # see https://reuse.software/
+    - name: REUSE Compliance Check
+      shell: bash
+      run: |
+        pipx install "reuse[charset-normalizer]==6.3.0"
+        reuse --version
+        reuse lint | tee /tmp/reuse_lint_report.txt
+
+    - name: Upload REUSE Compliance Artifacts
+      if: success() || failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: reuse-lint-report
+        path: /tmp/reuse_lint_report.txt

@@ -1,0 +1,164 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// The kernels of the tests, for the Tensix cores and for the application
+
+#pragma once
+
+#include <hpx/async_tensix/kernel/program.hpp>
+
+#include <cstdint>
+
+namespace tensix = hpx::tensix::experimental;
+
+///////////////////////////////////////////////////////////////////////////////
+// The kernels
+struct two_values
+{
+    float sum;
+    std::uint32_t count;
+};
+
+inline constexpr tensix::kernel<std::uint32_t(std::uint32_t, std::uint32_t)>
+    add{1};
+inline constexpr tensix::kernel<void(std::uint32_t, std::uint32_t)> append{2};
+inline constexpr tensix::kernel<two_values(std::uint32_t, std::uint32_t, float)>
+    scaled_sum{3};
+inline constexpr tensix::kernel<void()> unknown{4};
+inline constexpr tensix::kernel<void(std::uint32_t)> unknown_with_index{5};
+
+// Function objects for the parallel algorithms. They are plain C++: the
+// pointers are block_ptr<T> on the Tensix core (or T*, for algorithms that only
+// use one), and device_ptr<T> in the application.
+template <typename Pointer>
+struct set_index
+{
+    Pointer data;
+    std::uint32_t base;
+
+    void operator()(std::uint32_t i) const
+    {
+        data[i] = base + i;
+    }
+};
+
+// reads the neighbors, which may be on another core
+template <typename ConstPointer, typename Pointer>
+struct add_neighbors
+{
+    ConstPointer from;
+    Pointer to;
+    std::uint32_t size;
+
+    void operator()(std::uint32_t i) const
+    {
+        to[i] = (i == 0 ? 0 : from[i - 1]) + 10 * from[i] +
+            (i == size - 1 ? 0 : from[i + 1]);
+    }
+};
+
+// the same without checks for the ends, see set_outer_halo
+template <typename ConstPointer, typename Pointer>
+struct sum_neighbors
+{
+    ConstPointer from;
+    Pointer to;
+
+    void operator()(std::int32_t i) const
+    {
+        to[i] = from[i - 1] + 10 * from[i] + from[i + 1];
+    }
+};
+
+// as many members as possible
+template <typename ConstPointer, typename Pointer>
+struct add_scaled
+{
+    ConstPointer a;
+    ConstPointer b;
+    Pointer to;
+    float factors[4];
+
+    void operator()(std::uint32_t i) const
+    {
+        to[i] = factors[0] * a[i] + factors[3] * b[i];
+    }
+};
+
+// For algorithms whose iterators are those of a vector: get the element
+struct multiply_element
+{
+    std::uint32_t factor;
+
+    void operator()(std::uint32_t& value) const
+    {
+        value *= factor;
+    }
+};
+
+struct increment_element
+{
+    void operator()(std::uint32_t& value) const
+    {
+        ++value;
+    }
+};
+
+// an element of several words
+struct particle
+{
+    float position[2];
+    float mass;
+};
+
+struct move_particle
+{
+    float distance;
+
+    void operator()(particle& p) const
+    {
+        p.position[0] += distance * p.mass;
+        p.position[1] -= distance;
+    }
+};
+
+// runs a command on the Tensix core, or on the thread that stands in for it
+template <template <typename> class Pointer>
+struct test_program
+{
+    template <typename Environment>
+    bool operator()(Environment const& env, tensix::command volatile& c) const
+    {
+        return add.run(
+                   c, [](std::uint32_t a, std::uint32_t b) { return a + b; }) ||
+            append.run(c,
+                [&](std::uint32_t address, std::uint32_t value) {
+                    // the number of values, and the values
+                    auto* p = env.template pointer<std::uint32_t>(address);
+                    p[++p[0]] = value;
+                }) ||
+            scaled_sum.run(c,
+                [&](std::uint32_t address, std::uint32_t n, float factor) {
+                    auto const* p = env.template pointer<float const>(address);
+                    two_values r{0.0f, n};
+                    for (std::uint32_t i = 0; i != n; ++i)
+                        r.sum += factor * p[i];
+                    return r;
+                }) ||
+            tensix::function_program<set_index<Pointer<std::uint32_t>>,
+                add_neighbors<Pointer<std::uint32_t const>,
+                    Pointer<std::uint32_t>>,
+                sum_neighbors<Pointer<std::uint32_t const>,
+                    Pointer<std::uint32_t>>,
+                add_scaled<Pointer<float const>, Pointer<float>>,
+                tensix::for_each_element<multiply_element,
+                    Pointer<std::uint32_t>>,
+                tensix::for_each_element<increment_element,
+                    Pointer<std::uint32_t>>,
+                tensix::for_each_element<move_particle, Pointer<particle>>>()(
+                env, c);
+    }
+};

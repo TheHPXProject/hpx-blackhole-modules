@@ -1,0 +1,88 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Runs the tests of the module async_tensix and its example, a 1D stencil, in
+# Tenstorrent's simulator of the Blackhole card. No card is needed.
+#
+# Changes are tested with the commit of HPX that is set in CMakeLists.txt. The
+# nightly run uses the master branch of HPX, to find changes there that break the
+# modules.
+
+name: Linux CI (Tensix, simulated)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Tenstorrent's compiler and simulator need a newer glibc than HPX's
+    # containers have.
+    runs-on: ubuntu-24.04
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install dependencies
+      shell: bash
+      run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-all-dev libhwloc-dev
+    - name: Install Tenstorrent's compiler and simulator
+      shell: bash
+      run: |
+          sfpi_version=8.4.0
+          ttsim_version=1.19.0
+          mkdir -p "$RUNNER_TEMP/tensix/ttsim" && cd "$RUNNER_TEMP/tensix"
+          curl -fsSL -o sfpi.deb \
+            "https://github.com/tenstorrent/sfpi/releases/download/${sfpi_version}/sfpi_${sfpi_version}_x86_64_debian.deb"
+          curl -fsSL -o ttsim/libttsim_bh.so \
+            "https://github.com/tenstorrent/ttsim/releases/download/v${ttsim_version}/libttsim_bh.so"
+          sha256sum --check --strict <<'SUMS'
+          25fba8dc69ea11e02a3531cefe8d1097315457a440ef8bed971086188ac3fc02  sfpi.deb
+          8213c41249872cfc7f582b4cf6fa4a85df4958d337fb6f4e9dfdd34e7501a215  ttsim/libttsim_bh.so
+          SUMS
+          sudo apt-get install -y ./sfpi.deb
+          rm sfpi.deb
+    - name: Configure
+      shell: bash
+      run: |
+          cmake \
+              -S . \
+              -B build \
+              -GNinja \
+              -DCMAKE_BUILD_TYPE=Debug \
+              ${{ github.event_name == 'schedule' && '-DHPX_COMMIT=master' || '' }} \
+              -DTTSIM_ROOT="$RUNNER_TEMP/tensix/ttsim" \
+              -DHPX_WITH_MALLOC=system \
+              -DHPX_WITH_FETCH_ASIO=ON \
+              -DHPX_WITH_ASIO_TAG=asio-1-34-2 \
+              -DHPX_WITH_DISTRIBUTED_RUNTIME=OFF \
+              -DHPX_WITH_NETWORKING=OFF \
+              -DHPX_WITH_EXAMPLES=ON \
+              -DHPX_WITH_TESTS=ON \
+              -DHPX_WITH_TESTS_HEADERS=ON \
+              -DHPX_WITH_TESTS_BENCHMARKS=ON \
+              -DHPX_WITH_TESTS_MAX_THREADS_PER_LOCALITY=2 \
+              -DHPX_WITH_COMPILER_WARNINGS=ON \
+              -DHPX_WITH_COMPILER_WARNINGS_AS_ERRORS=ON \
+              -DHPX_WITH_VERIFY_LOCKS=ON \
+              -DHPX_WITH_VERIFY_LOCKS_BACKTRACE=ON \
+              -DHPX_WITH_CHECK_MODULE_DEPENDENCIES=ON
+    - name: Build and test
+      shell: bash
+      run: |
+          # without the simulator, its tests would be missing: two of the module
+          # and two of the example
+          test "$(ctest --test-dir build --show-only | grep -c '_ttsim')" -eq 4
+          cmake --build build --target check

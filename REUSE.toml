@@ -1,0 +1,21 @@
+#  Copyright (c) 2026 TheHPXProject
+#
+#  SPDX-License-Identifier: BSL-1.0
+#  Distributed under the Boost Software License, Version 1.0. (See accompanying
+#  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Copyright and licensing information for files that can't carry a comment
+# header. As all annotations use 'aggregate' precedence, information found in a
+# covered file itself is combined with the information given here. See
+# https://reuse.software/spec-3.3/ for details.
+
+version = 1
+SPDX-PackageName = "HPX modules for Blackhole cards"
+SPDX-PackageDownloadLocation = "https://github.com/TheHPXProject/hpx-blackhole-modules"
+
+# The license text referenced by the file headers
+[[annotations]]
+path = "LICENSE_1_0.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "NONE"
+SPDX-License-Identifier = "BSL-1.0"

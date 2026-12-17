@@ -1,0 +1,636 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// Parallel algorithms and vectors on a Tensix core, see test_cores.hpp for
+// where they run.
+
+#include <hpx/algorithm.hpp>
+#include <hpx/execution.hpp>
+#include <hpx/future.hpp>
+#include <hpx/init.hpp>
+#include <hpx/modules/async_tensix.hpp>
+#include <hpx/modules/compute_local.hpp>
+#include <hpx/modules/iterator_support.hpp>
+#include <hpx/modules/testing.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <list>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../common/test_cores.hpp"
+#include "../common/test_kernels.hpp"
+
+using iterator = hpx::util::counting_iterator<std::size_t>;
+inline auto const policy = hpx::execution::par.on(tensix::tensix_device);
+
+static_assert(hpx::is_execution_policy_v<decltype(policy)>);
+static_assert(!hpx::is_async_execution_policy_v<decltype(policy)>);
+static_assert(
+    hpx::is_async_execution_policy_v<decltype(policy(hpx::execution::task))>);
+
+template <typename T>
+using allocator = tensix::block_allocator<T>;
+template <typename T>
+using vector = hpx::compute::vector<T, allocator<T>>;
+
+static_assert(std::random_access_iterator<vector<float>::iterator>);
+static_assert(std::random_access_iterator<vector<float>::const_iterator>);
+static_assert(std::random_access_iterator<vector<particle>::iterator>);
+static_assert(std::random_access_iterator<tensix::target_ptr<float>>);
+static_assert(std::is_convertible_v<tensix::target_ptr<float>,
+    tensix::target_ptr<float const>>);
+static_assert(!std::is_convertible_v<tensix::target_ptr<float const>,
+    tensix::target_ptr<float>>);
+
+// for function objects that only read
+template <typename T>
+tensix::device_ptr<T const> const_data(vector<T> const& v)
+{
+    return v.data().device_ptr();
+}
+
+// the memory of the application
+template <typename T>
+std::vector<T> to_host(vector<T> const& v)
+{
+    std::vector<T> values(v.size());
+    hpx::copy(v.begin(), v.end(), values.begin());
+    return values;
+}
+
+// runs f, which has to throw this error
+template <typename F>
+void expect_error(hpx::error const error, char const* text, F&& f)
+{
+    bool caught = false;
+    try
+    {
+        f();
+    }
+    catch (hpx::exception const& e)
+    {
+        caught = true;
+        HPX_TEST_EQ(e.get_error(), error);
+        HPX_TEST_NEQ(std::string(e.what()).find(text), std::string::npos);
+    }
+    HPX_TEST(caught);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+void test_for_each_index()
+{
+    constexpr std::uint32_t n = 1000;
+    vector<std::uint32_t> v(n);
+
+    auto const last = hpx::for_each_n(
+        policy, iterator(0), v.size(), set_index{v.data().device_ptr(), 5u});
+    HPX_TEST(last == iterator(n));
+
+    // only a part, and with the size of a task
+    hpx::for_each(policy, iterator(10), iterator(20),
+        hpx::nano_task(set_index{v.data().device_ptr(), 1000u}));
+
+    // nothing
+    hpx::for_each_n(
+        policy, iterator(3), 0, set_index{v.data().device_ptr(), 7777u});
+
+    std::vector<std::uint32_t> const result = to_host(v);
+    for (std::uint32_t i = 0; i != n; ++i)
+        HPX_TEST_EQ(result[i], i + (i >= 10 && i < 20 ? 1000u : 5u));
+}
+
+void test_for_each_element()
+{
+    vector<std::uint32_t> v(100, 1u);
+
+    auto const last = hpx::for_each(
+        policy, v.begin(), v.end(), hpx::nano_task(multiply_element{3}));
+    HPX_TEST(last == v.end());
+    HPX_TEST(hpx::for_each_n(policy, v.begin() + 10, 5, increment_element{}) ==
+        v.begin() + 15);
+    hpx::for_each(policy, v.data() + 20, v.data() + 22, increment_element{});
+    hpx::for_each(
+        policy(hpx::execution::task), v.begin(), v.end(), multiply_element{2})
+        .get();
+    hpx::for_each(policy, v.begin(), v.begin(), increment_element{});
+
+    std::vector<std::uint32_t> const result = to_host(v);
+    for (std::size_t i = 0; i != result.size(); ++i)
+    {
+        bool const incremented = (i >= 10 && i < 15) || i == 20 || i == 21;
+        HPX_TEST_EQ(result[i], incremented ? 8u : 6u);
+    }
+
+    vector<particle> particles(10, particle{{1.0f, 2.0f}, 4.0f});
+    hpx::for_each(
+        policy, particles.begin(), particles.end(), move_particle{0.5f});
+    particle const p = particles[9];
+    HPX_TEST_EQ(p.position[0], 3.0f);
+    HPX_TEST_EQ(p.position[1], 1.5f);
+    HPX_TEST_EQ(p.mass, 4.0f);
+}
+
+void test_task()
+{
+    std::vector<float> a(100);
+    for (std::size_t i = 0; i != a.size(); ++i)
+        a[i] = static_cast<float>(i);
+
+    vector<float> const from(a.begin(), a.end());
+    vector<float> middle(a.size());
+    vector<float> to(a.size());
+
+    // commands run in the order in which they are sent
+    auto const task = policy(hpx::execution::task);
+    auto f1 = hpx::for_each_n(task, iterator(0), a.size(),
+        add_scaled{const_data(from), const_data(from),
+            middle.data().device_ptr(), {1.0f, 0.0f, 0.0f, 2.0f}});
+    auto f2 = hpx::for_each_n(task, iterator(0), a.size(),
+        add_scaled{const_data(middle), const_data(from), to.data().device_ptr(),
+            {0.5f, 0.0f, 0.0f, 1.0f}});
+    HPX_TEST(f1.get() == iterator(a.size()));
+    f2.get();
+
+    std::vector<float> const result = to_host(to);
+    for (std::size_t i = 0; i != a.size(); ++i)
+        HPX_TEST_EQ(result[i], 2.5f * a[i]);
+}
+
+template <typename Pointer>
+struct unknown_function
+{
+    Pointer data;
+
+    void operator()(std::uint32_t) const {}
+};
+
+void test_executor()
+{
+    tensix::tensix_executor exec(tensix::get_local_targets().front());
+    vector<std::uint32_t> v(10);
+    auto const data = v.data().device_ptr();
+    hpx::for_each_n(policy.on(exec), iterator(0), 10, set_index{data, 1u});
+    hpx::for_each_n(policy(hpx::execution::task).on(exec), iterator(5), 5,
+        set_index{data, 2u})
+        .get();
+
+    std::vector<std::uint32_t> const result = to_host(v);
+    for (std::uint32_t i = 0; i != 10; ++i)
+        HPX_TEST_EQ(result[i], i + (i < 5 ? 1 : 2));
+
+    expect_error(hpx::error::kernel_error, "know", [&] {
+        hpx::for_each_n(policy, iterator(0), 10, unknown_function{data});
+    });
+    expect_error(hpx::error::bad_parameter, "31 bits", [&] {
+        hpx::for_each_n(
+            policy, iterator(0x7fffffff), 1, unknown_function{data});
+    });
+}
+
+///////////////////////////////////////////////////////////////////////////////
+void test_vector()
+{
+    // the constructors
+    vector<std::uint32_t> zeros(5);
+    HPX_TEST(to_host(zeros) == std::vector<std::uint32_t>(5, 0u));
+    vector<std::uint32_t> v(5, 7u);
+    HPX_TEST(to_host(v) == std::vector<std::uint32_t>(5, 7u));
+    vector<std::uint32_t> const copied(v);
+    HPX_TEST_NEQ(
+        copied.data().device_ptr().address(), v.data().device_ptr().address());
+    vector<std::uint32_t> const list({1u, 2u, 3u}, allocator<std::uint32_t>());
+    HPX_TEST(to_host(list) == (std::vector<std::uint32_t>{1u, 2u, 3u}));
+
+    // single elements
+    v[2] = 5u;
+    v[3] = v[2];
+    v.front() = list[1];
+    *(v.end() - 1) = 9u;
+    HPX_TEST(to_host(v) == (std::vector<std::uint32_t>{2u, 7u, 5u, 5u, 9u}));
+    HPX_TEST(to_host(copied) == std::vector<std::uint32_t>(5, 7u));
+    HPX_TEST_EQ(std::as_const(v)[4], 9u);
+
+    zeros = copied;
+    HPX_TEST(to_host(zeros) == to_host(copied));
+    zeros.assign(3, 4u);
+    HPX_TEST(to_host(zeros) == std::vector<std::uint32_t>(3, 4u));
+
+    // elements of several words, also more than fit in a command
+    vector<particle> const particles(9, particle{{1.0f, 2.0f}, 3.0f});
+    for (particle const& p : to_host(particles))
+    {
+        HPX_TEST_EQ(p.position[0], 1.0f);
+        HPX_TEST_EQ(p.position[1], 2.0f);
+        HPX_TEST_EQ(p.mass, 3.0f);
+    }
+    using words = std::array<std::uint32_t, tensix::max_fill_words + 1>;
+    words const many{{1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}};
+    vector<words> const large(3, many);
+    HPX_TEST(to_host(large) == std::vector<words>(3, many));
+
+    vector<std::uint32_t> none(0);
+    HPX_TEST(none.empty());
+    HPX_TEST(none.begin() == none.end());
+}
+
+void test_memory()
+{
+    // all of the memory, several times
+    constexpr std::size_t size = (tensix::l1_size - tensix::data_address) / 16;
+    for (int i = 0; i != 3; ++i)
+    {
+        std::vector<vector<float>> parts;
+        for (int k = 0; k != 4; ++k)
+            parts.emplace_back(size);
+
+        expect_error(hpx::error::out_of_memory, "full",
+            [] { vector<float> const one_more(1); });
+
+        // the gap can be used again
+        auto const address = parts[1].data().device_ptr();
+        parts[1] = vector<float>();
+        HPX_TEST(parts[1].empty());
+        vector<float> other(size);
+        HPX_TEST(other.data().device_ptr() == address);
+        parts[2] = std::move(other);
+        HPX_TEST(parts[2].data().device_ptr() == address);
+        HPX_TEST(other.empty());
+    }
+}
+
+// Algorithms that run on several cores at once
+void test_num_cores(std::size_t const cores)
+{
+    using hpx::execution::experimental::num_cores;
+
+    for (std::size_t wanted = 1; wanted <= cores + 1; ++wanted)
+    {
+        auto const some = policy.with(num_cores(wanted));
+        std::size_t const used = (std::min) (wanted, cores);
+        HPX_TEST_EQ(hpx::execution::experimental::processing_units_count(
+                        some.parameters(), some.executor()),
+            used);
+        allocator<std::uint32_t> const alloc(some);
+        HPX_TEST_EQ(alloc.target().size(), used);
+        auto const same =
+            policy.on(tensix::tensix_executor(tensix::get_local_targets()))
+                .with(num_cores(wanted));
+        HPX_TEST(alloc == allocator<std::uint32_t>(same));
+
+        // also fewer elements than cores, and blocks of different sizes
+        for (std::uint32_t const n : {1u, 2u, 3u, 4u, 5u, 7u, 100u, 1001u})
+        {
+            vector<std::uint32_t> from(n, allocator<std::uint32_t>(some, 1));
+            vector<std::uint32_t> to(n, alloc);
+            HPX_TEST_EQ(from.size(), std::size_t(n));
+
+            auto const last = hpx::for_each_n(
+                some, iterator(0), n, set_index{from.data().device_ptr(), 4u});
+            HPX_TEST(last == iterator(n));
+            HPX_TEST(hpx::for_each(some, from.begin(), from.end(),
+                         increment_element{}) == from.end());
+            update_halo(from);
+            hpx::for_each_n(same(hpx::execution::task), iterator(0), n,
+                add_neighbors{const_data(from), to.data().device_ptr(), n})
+                .get();
+
+            std::vector<std::uint32_t> const result = to_host(to);
+            for (std::uint32_t i = 0; i != n; ++i)
+            {
+                std::uint32_t const expected = 10 * (i + 5) +
+                    (i == 0 ? 0 : i + 4) + (i == n - 1 ? 0 : i + 6);
+                HPX_TEST_EQ(result[i], expected);
+                HPX_TEST_EQ(to[i], expected);
+            }
+        }
+
+        // copies, also of parts, that aren't divided like the blocks
+        std::vector<std::uint32_t> values(50);
+        for (std::size_t i = 0; i != values.size(); ++i)
+            values[i] = static_cast<std::uint32_t>(i * i);
+        vector<std::uint32_t> const squares(
+            values.begin(), values.end(), allocator<std::uint32_t>(some, 2));
+        HPX_TEST(to_host(squares) == values);
+
+        vector<std::uint32_t> parts(50, 1u, alloc);
+        std::list<int> const numbers = {-1, -2, -3};
+        hpx::copy(squares.begin() + 3, squares.end() - 3, parts.begin() + 5);
+        hpx::copy(numbers.begin(), numbers.end(), parts.begin() + 24);
+        hpx::copy_n(values.begin(), 2, parts.begin());
+        std::vector<std::uint32_t> expected(50, 1u);
+        std::copy(values.begin() + 3, values.end() - 3, expected.begin() + 5);
+        std::copy(numbers.begin(), numbers.end(), expected.begin() + 24);
+        std::copy_n(values.begin(), 2, expected.begin());
+        HPX_TEST(to_host(parts) == expected);
+
+        std::vector<std::uint32_t> result(50);
+        hpx::copy(
+            hpx::execution::par, parts.begin(), parts.end(), result.begin());
+        HPX_TEST(result == expected);
+        std::list<std::uint32_t> some_of_them(8);
+        hpx::copy(parts.begin() + 22, parts.begin() + 30, some_of_them.begin());
+        HPX_TEST(std::equal(some_of_them.begin(), some_of_them.end(),
+            expected.begin() + 22, expected.begin() + 30));
+
+        if (used == 1)
+            continue;
+
+        // the chunks of a part wouldn't be the blocks of the vector
+        vector<std::uint32_t> v(10, alloc);
+        auto const data = v.data().device_ptr();
+        expect_error(hpx::error::bad_parameter, "index 0", [&] {
+            hpx::for_each_n(some, iterator(1), 9, set_index{data, 0u});
+        });
+        expect_error(hpx::error::bad_parameter, "index 0", [&] {
+            hpx::for_each(some, v.begin() + 1, v.end(), increment_element{});
+        });
+        expect_error(hpx::error::bad_parameter, "index 0", [&] {
+            hpx::for_each(some(hpx::execution::task), v.begin(), v.begin() + 5,
+                increment_element{})
+                .get();
+        });
+
+        // an algorithm on one core only reaches the elements there
+        auto const first = policy.with(num_cores(1));
+        hpx::for_each(first, v.begin(), v.begin() + 2, increment_element{});
+        HPX_TEST_EQ(v[1], 1u);
+        expect_error(hpx::error::bad_parameter, "index 0", [&] {
+            hpx::for_each(first, v.begin(), v.end(), increment_element{});
+        });
+        expect_error(hpx::error::bad_parameter, "other Tensix cores", [&] {
+            hpx::for_each(first, v.end() - 1, v.end(), increment_element{});
+        });
+        hpx::for_each(policy.on(tensix::tensix_executor(alloc.target().back())),
+            v.end() - 1, v.end(), increment_element{});
+        HPX_TEST_EQ(v[9], 1u);
+        HPX_TEST_EQ(v[8], 0u);
+
+        // the halo doesn't fit
+        expect_error(hpx::error::bad_parameter, "neighbor", [&] {
+            vector<std::uint32_t> const w(
+                2 * used - 1, allocator<std::uint32_t>(some, 2));
+        });
+
+        // an error on all cores
+        expect_error(hpx::error::kernel_error, "know", [&] {
+            hpx::for_each_n(some, iterator(0), 10, unknown_function{data});
+        });
+    }
+}
+
+// Cores copy words to each other, see copy_operation
+void test_copy_to_core()
+{
+    auto const targets = tensix::get_local_targets();
+    if (targets.size() == 1)
+        return;
+
+    tensix::tensix_core& first = targets.front().native_handle().get_device();
+    tensix::tensix_core& last = targets.back().native_handle().get_device();
+    HPX_TEST(first.can_reach(last));
+    HPX_TEST_NEQ(first.position(), last.position());
+
+    // all places within 16 bytes, and sizes around those of one request and of
+    // the buffer, with 8 words before and after them
+    constexpr std::uint32_t max = 5000;
+    vector<std::uint32_t> const memory(max + 24);
+    std::uint32_t const base = memory.data().device_ptr().address();
+    std::vector<std::uint32_t> values(max + 24);
+    for (std::uint32_t i = 0; i != values.size(); ++i)
+        values[i] = 7 * i + 1;
+    first.write(base, values.data(), values.size());
+
+    tensix::tensix_executor const exec(targets.front());
+    for (std::uint32_t const n : {1u, 3u, 4u, 5u, 1020u, 1021u, 4096u, max})
+    {
+        for (std::uint32_t from = 0; from != 4; ++from)
+        {
+            for (std::uint32_t to = 8; to != 12; ++to)
+            {
+                std::vector<std::uint32_t> expected(n + 20, 3u);
+                last.write(base, expected.data(), expected.size());
+                hpx::sync(exec, tensix::copy_operation, last.position(),
+                    base + 4 * to, base + 4 * from, 4 * n);
+
+                std::vector<std::uint32_t> result(n + 20);
+                last.read(base, result.data(), result.size());
+                std::copy_n(values.begin() + from, n, expected.begin() + to);
+                HPX_TEST(result == expected);
+            }
+        }
+    }
+}
+
+// Halos of several elements, and of elements with several words
+void test_halo()
+{
+    auto const targets = tensix::get_local_targets();
+    for (std::size_t const halo : {1, 2, 5, 1500})
+    {
+        std::size_t const size = halo + 7;    // of a block
+        std::size_t const n = size * targets.size() - 1;
+
+        std::vector<particle> values(n);
+        for (std::size_t i = 0; i != n; ++i)
+        {
+            auto const x = static_cast<float>(i);
+            values[i] = particle{{x, -x}, 0.5f * x};
+        }
+        vector<particle> v(
+            values.begin(), values.end(), allocator<particle>(targets, halo));
+        update_halo(v);
+
+        std::uint32_t const begin = v.data().device_ptr().address();
+        auto const bytes = static_cast<std::uint32_t>(halo * sizeof(particle));
+        std::vector<particle> copies(halo);
+        auto const read = [&](std::size_t const c, std::uint32_t const from) {
+            targets[c].native_handle().get_device().read(from,
+                reinterpret_cast<std::uint32_t*>(copies.data()), bytes / 4);
+        };
+        auto const same = [&](std::size_t const first) {
+            for (std::size_t i = 0; i != halo; ++i)
+            {
+                if (copies[i].position[0] != values[first + i].position[0] ||
+                    copies[i].position[1] != values[first + i].position[1] ||
+                    copies[i].mass != values[first + i].mass)
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        for (std::size_t c = 1; c != targets.size(); ++c)
+        {
+            read(c, begin - bytes);
+            HPX_TEST(same(c * size - halo));
+            read(c - 1,
+                begin + static_cast<std::uint32_t>(size * sizeof(particle)));
+            HPX_TEST(same(c * size));
+        }
+    }
+}
+
+// The elements before the first and after the last one
+void test_outer_halo()
+{
+    auto const all = tensix::get_local_targets();
+    for (std::size_t cores = 1; cores <= all.size(); ++cores)
+    {
+        using hpx::execution::experimental::num_cores;
+        auto const some = policy.with(num_cores(cores));
+        for (std::uint32_t const n : {2u, 4u, 5u, 100u, 1001u})
+        {
+            // also with blocks that are smaller than the others, or empty
+            vector<std::uint32_t> from(n, allocator<std::uint32_t>(some, 1));
+            vector<std::uint32_t> to(n, allocator<std::uint32_t>(some, 1));
+            hpx::for_each_n(
+                some, iterator(0), n, set_index{from.data().device_ptr(), 4u});
+            update_halo(some, from);
+            std::uint32_t const before = 1000000;
+            std::uint32_t const after = 2000000;
+            set_outer_halo(from, &before, &after);
+
+            hpx::for_each_n(some, hpx::util::counting_iterator<std::int32_t>(0),
+                n, sum_neighbors{const_data(from), to.data().device_ptr()});
+            std::vector<std::uint32_t> const result = to_host(to);
+            for (std::uint32_t i = 0; i != n; ++i)
+            {
+                HPX_TEST_EQ(result[i],
+                    (i == 0 ? before : i + 3) + 10 * (i + 4) +
+                        (i == n - 1 ? after : i + 5));
+            }
+        }
+    }
+
+    // several elements on each side
+    std::vector<std::uint32_t> const before = {1u, 2u, 3u};
+    std::vector<std::uint32_t> const after = {4u, 5u, 6u};
+    vector<std::uint32_t> v(20, 9u, allocator<std::uint32_t>(all, 3));
+    set_outer_halo(v, before.data(), after.data());
+    HPX_TEST(to_host(v) == std::vector<std::uint32_t>(20, 9u));
+    std::vector<std::uint32_t> words(3);
+    std::uint32_t const begin = v.data().device_ptr().address();
+    all.front().native_handle().get_device().read(begin - 12, words.data(), 3);
+    HPX_TEST(words == before);
+    std::size_t const block = (20 + all.size() - 1) / all.size();
+    std::size_t const last = 19 / block;
+    all[last].native_handle().get_device().read(
+        static_cast<std::uint32_t>(begin + 4 * (20 - last * block)),
+        words.data(), 3);
+    HPX_TEST(words == after);
+
+    vector<std::uint32_t> nothing;
+    set_outer_halo(nothing, before.data(), after.data());
+}
+
+// Steps that depend on each other, without waiting in between
+void test_halo_task()
+{
+    auto const targets = tensix::get_local_targets();
+    auto const task = policy(hpx::execution::task);
+    for (std::uint32_t const n : {5u, 64u, 1001u})
+    {
+        std::vector<std::uint32_t> expected(n);
+        for (std::uint32_t i = 0; i != n; ++i)
+            expected[i] = i * i;
+
+        vector<std::uint32_t> u[2] = {
+            vector<std::uint32_t>(expected.begin(), expected.end(),
+                allocator<std::uint32_t>(targets, 1)),
+            vector<std::uint32_t>(n, allocator<std::uint32_t>(targets, 1))};
+        update_halo(policy, u[0]);
+
+        hpx::shared_future<void> ready = hpx::make_ready_future();
+        for (int t = 0; t != 50; ++t)
+        {
+            auto const step = [&u, task, n, t](hpx::shared_future<void> f) {
+                f.get();
+                auto& to = u[(t + 1) % 2];
+                auto f1 = hpx::for_each_n(task, iterator(0), n,
+                    add_neighbors{
+                        const_data(u[t % 2]), to.data().device_ptr(), n});
+                auto f2 = update_halo(task, to);
+                return hpx::future<void>(hpx::when_all(f1, f2));
+            };
+            ready = hpx::future<void>(hpx::dataflow(step, ready));
+
+            std::vector<std::uint32_t> const old = expected;
+            for (std::uint32_t i = 0; i != n; ++i)
+                expected[i] = (i == 0 ? 0 : old[i - 1]) + 10 * old[i] +
+                    (i == n - 1 ? 0 : old[i + 1]);
+        }
+        ready.get();
+        HPX_TEST(to_host(u[0]) == expected);
+    }
+
+    vector<std::uint32_t> nothing;
+    update_halo(task, nothing).get();
+    vector<std::uint32_t> empty(0, allocator<std::uint32_t>(targets, 1));
+    update_halo(empty);
+}
+
+// Memory that is in use on only some of the cores
+void test_common_memory()
+{
+    auto const targets = tensix::get_local_targets();
+    {
+        vector<float> const first(8, targets.front());
+        vector<float> const last(100, targets.back());
+        vector<float> const everywhere(10);
+        std::uint32_t const begin = everywhere.data().device_ptr().address();
+        HPX_TEST_LTE(first.data().device_ptr().address() + 8 * 4, begin);
+        HPX_TEST_LTE(last.data().device_ptr().address() + 100 * 4, begin);
+    }
+    vector<float> const v(10);
+    HPX_TEST_EQ(v.data().device_ptr().address(), tensix::data_address);
+}
+
+int hpx_main(hpx::program_options::variables_map& vm)
+{
+    expect_error(hpx::error::invalid_status, "no tensix_core",
+        [] { vector<float> const v(1); });
+
+    vector<float> survivor;
+    {
+        std::vector<std::unique_ptr<tensix::tensix_core>> cores;
+        cores.push_back(make_core(vm));
+        test_for_each_index();
+        test_for_each_element();
+        test_task();
+        test_executor();
+        test_vector();
+        test_memory();
+
+        for (unsigned i = 1; i < vm["cores"].as<unsigned>(); ++i)
+            cores.push_back(make_core(vm, i));
+        HPX_TEST_EQ(tensix::get_local_targets().size(), cores.size());
+        test_num_cores(cores.size());
+        test_copy_to_core();
+        test_halo();
+        test_halo_task();
+        test_outer_halo();
+        test_common_memory();
+        survivor = vector<float>(10);
+    }
+    survivor = vector<float>();    // after its core
+    return hpx::local::finalize();
+}
+
+int main(int argc, char* argv[])
+{
+    auto const desc = test_options();
+    hpx::local::init_params params;
+    params.desc_cmdline = desc;
+    HPX_TEST_EQ(hpx::local::init(hpx_main, argc, argv, params), 0);
+    return hpx::util::report_errors();
+}

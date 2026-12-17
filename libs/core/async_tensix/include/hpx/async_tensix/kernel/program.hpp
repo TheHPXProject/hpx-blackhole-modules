@@ -1,0 +1,384 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+/// \file hpx/async_tensix/kernel/program.hpp
+///
+/// For the program on a Tensix core: its start, and its main loop. It is plain
+/// C++, and includes nothing from HPX. Include it in exactly one source file of
+/// the program, and call serve_commands from main. For instance, if the
+/// application calls hpx::for_each_n with the function object scale:
+///
+/// \code
+///     int main()
+///     {
+///         using namespace hpx::tensix::experimental;
+///         serve_commands(
+///             kernel_environment(), function_program<scale<float*>>());
+///     }
+/// \endcode
+/// If the algorithm may run on several cores, use block_ptr<float> instead of
+/// float*.
+///
+/// The program runs on the first RISC-V processor of the core (RISCV B). It
+/// can't have global data, and must not divide floating point numbers or take
+/// square roots: the processor has no instructions for that and would hang.
+
+#pragma once
+
+#include "protocol.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+// only for the Tensix core
+#if defined(__riscv) && __riscv_xlen == 32
+
+// The processor starts at address 0, and the code jumps over the range that
+// belongs to the firmware (see firmware_begin). The stack is in the local
+// memory of the processor.
+__asm__(".section .start, \"ax\"\n"
+        ".globl _start\n"
+        "_start: j 1f\n"
+        ".org 0x20\n"
+        "1: li sp, 0xffb02000\n"
+        "call main\n"
+        "2: j 2b\n"
+        ".text\n");
+
+namespace hpx::tensix::experimental {
+
+    namespace detail {
+
+        // The registers of the core's interface to the network (NoC 0)
+        struct network_interface
+        {
+            // the first of its four request initiators
+            std::uint32_t source_address;
+            std::uint32_t source_address_high;
+            std::uint32_t source_position;
+            std::uint32_t target_address;
+            std::uint32_t target_address_high;
+            std::uint32_t target_position;
+            std::uint32_t tag;
+            std::uint32_t control;
+            std::uint32_t bytes;
+            std::uint32_t unused0[7];
+            std::uint32_t send;    // write 1, is 0 once it has been accepted
+            std::uint32_t unused1[65];
+
+            std::uint32_t own_position;
+            std::uint32_t unused2[46];
+            std::uint32_t acknowledged_writes;    // a counter, at 0x204
+
+            // an acknowledged write, on virtual channel 1
+            static constexpr std::uint32_t write =
+                1 << 1 | 1 << 4 | 1 << 7 | 1 << 13;
+            static constexpr std::uint32_t max_bytes = 16384;
+        };
+        static_assert(offsetof(network_interface, send) == 0x40);
+        static_assert(offsetof(network_interface, own_position) == 0x148);
+        static_assert(
+            offsetof(network_interface, acknowledged_writes) == 0x204);
+    }    // namespace detail
+
+    struct kernel_environment
+    {
+        static void fence()
+        {
+            __asm__ __volatile__("fence" ::: "memory");
+        }
+
+        static std::uint32_t cycles()
+        {
+            // the low word of the wall clock of the Tensix core. Tenstorrent's
+            // simulator doesn't have the cycle counter of the processor.
+            return *pointer<std::uint32_t volatile>(0xffb121f0);
+        }
+
+        template <typename T>
+        static T* pointer(std::uint32_t const address)
+        {
+            return reinterpret_cast<T*>(address);
+        }
+
+        // see block_ptr. In the local memory of the processor, at the end that
+        // the stack doesn't reach: the program has no global data.
+        static std::uint32_t& origin()
+        {
+            return *pointer<std::uint32_t>(0xffb00000);
+        }
+
+        // Copy words to another core, and wait until they are there.
+        static void copy_to_core(std::uint32_t const position, std::uint32_t to,
+            std::uint32_t from, std::uint32_t bytes)
+        {
+            // The network needs both addresses at the same place within 16
+            // bytes. Otherwise the words go through a buffer.
+            std::uint32_t const offset = to % 16;
+            bool const direct = from % 16 == offset;
+            std::uint32_t const max_bytes = direct ?
+                detail::network_interface::max_bytes :
+                buffer_size - 16;
+
+            while (bytes != 0)    // never send 0 bytes, that hangs
+            {
+                std::uint32_t const n = bytes < max_bytes ? bytes : max_bytes;
+                std::uint32_t source = from;
+                if (!direct)
+                {
+                    source = buffer_address + offset;
+                    auto const* in = pointer<std::uint32_t const>(from);
+                    auto* out = pointer<std::uint32_t>(source);
+                    for (std::uint32_t i = 0; i != n / 4; ++i)
+                        out[i] = in[i];
+                }
+                send(position, to, source, n);
+
+                to += n;
+                from += n;
+                bytes -= n;
+            }
+        }
+
+    private:
+        // at most 16384 bytes, but not 0
+        static void send(std::uint32_t const position, std::uint32_t const to,
+            std::uint32_t const from, std::uint32_t const bytes)
+        {
+            // A fence only sends the values on their way to the memory, from
+            // where the network reads them. A load that follows gets its value
+            // after they have arrived, and the second fence waits for it.
+            fence();
+            (void) *pointer<std::uint32_t volatile>(from);
+            fence();
+
+            auto* const niu =
+                pointer<detail::network_interface volatile>(0xffb20000);
+            while (niu->send != 0)
+            {
+            }
+            std::uint32_t const before = niu->acknowledged_writes;
+
+            niu->source_address = from;
+            niu->source_address_high = 0;
+            niu->source_position = niu->own_position & 0xfff;
+            niu->target_address = to;
+            niu->target_address_high = 0;
+            niu->target_position = position;
+            niu->tag = 0;
+            niu->control = detail::network_interface::write;
+            niu->bytes = bytes;
+            niu->send = 1;
+
+            // the other core answers once the words are in its memory
+            while (niu->acknowledged_writes == before)
+            {
+            }
+        }
+    };
+
+    /// \brief A pointer to the elements of a vector that is divided among
+    ///        several Tensix cores, for function objects.
+    ///
+    /// The index is that of the element in the whole vector. Only the elements
+    /// of this core, and its copies of their neighbors (see
+    /// update_halo), can be accessed. For a vector on one core it is
+    /// the same as a T*.
+    template <typename T>
+    class block_ptr
+    {
+    public:
+        T& operator[](std::uint32_t const i) const
+        {
+            return reinterpret_cast<T*>(address_)[static_cast<std::int32_t>(
+                i - kernel_environment::origin())];
+        }
+
+    private:
+        std::uint32_t address_;
+    };
+}    // namespace hpx::tensix::experimental
+
+#endif
+
+// also for threads that stand in for a Tensix core, see simulated_memory
+namespace hpx::tensix::experimental {
+
+    namespace detail {
+
+        template <typename Environment>
+        void fill(Environment const& env, command volatile& c)
+        {
+            auto* p = env.template pointer<std::uint32_t>(c.arguments[0]);
+            std::uint32_t const count = c.arguments[1];
+            std::uint32_t const size = c.arguments[2];
+
+            std::uint32_t words[max_fill_words];
+            for (std::uint32_t i = 0; i != size; ++i)
+                words[i] = c.arguments[3 + i];
+
+            if (size == 1)
+            {
+                std::uint32_t const value = words[0];
+                for (std::uint32_t i = 0; i != count; ++i)
+                    p[i] = value;
+                return;
+            }
+            for (std::uint32_t i = 0; i != count; ++i)
+            {
+                for (std::uint32_t k = 0; k != size; ++k)
+                    *p++ = words[k];
+            }
+        }
+
+        // the operations that all programs have
+        template <typename Environment>
+        bool run_common_operation(Environment const& env, command volatile& c)
+        {
+            if (c.operation == empty_operation)
+                return true;
+            if (c.operation == fill_operation)
+            {
+                detail::fill(env, c);
+                return true;
+            }
+            return copy_operation.run(c,
+                       [&](std::uint32_t const position, std::uint32_t const to,
+                           std::uint32_t const from,
+                           std::uint32_t const bytes) {
+                           env.copy_to_core(position, to, from, bytes);
+                       }) ||
+                copy_twice_operation.run(c,
+                    [&](std::uint32_t const position1, std::uint32_t const to1,
+                        std::uint32_t const from1, std::uint32_t const bytes1,
+                        std::uint32_t const position2, std::uint32_t const to2,
+                        std::uint32_t const from2, std::uint32_t const bytes2) {
+                        env.copy_to_core(position1, to1, from1, bytes1);
+                        env.copy_to_core(position2, to2, from2, bytes2);
+                    });
+        }
+    }    // namespace detail
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief The main loop of the program on a Tensix core: runs commands
+    ///        until it is told to stop.
+    ///
+    /// \param env      has fence(), which orders memory accesses and forgets
+    ///                 cached values, cycles(), a clock, pointer<T>(address),
+    ///                 and copy_to_core, see copy_operation
+    /// \param handler  called as handler(env, command) for each command. Runs
+    ///                 the kernel, and returns false if it doesn't know it
+    template <typename Environment, typename Handler>
+    void serve_commands(Environment const& env, Handler&& handler)
+    {
+        auto* const box =
+            env.template pointer<mailbox volatile>(mailbox_address);
+
+        std::uint32_t completed = 0;
+        std::uint32_t busy = 0;
+        bool failed = false;
+        box->completed = 0;
+        box->cycles = 0;
+        env.fence();
+        box->started = mailbox::ready;
+
+        while (true)
+        {
+            env.fence();
+            if (box->submitted == completed)
+                continue;
+            env.fence();    // read the command after the counter
+
+            command volatile& c = box->commands[completed % mailbox::slots];
+            bool const stop = c.operation == stop_operation;
+            if (stop)
+            {
+                c.status = command_status::success;
+            }
+            else
+            {
+                std::uint32_t const start = env.cycles();
+                bool const known =
+                    detail::run_common_operation(env, c) || handler(env, c);
+                c.status = known ? command_status::success :
+                                   command_status::unknown_operation;
+                failed = failed || !known;
+                busy += env.cycles() - start;
+                box->cycles = busy;
+            }
+
+            env.fence();    // write the counter after the results
+            box->completed = detail::make_completed(++completed, failed);
+            if (stop)
+                return;
+        }
+    }
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief A handler for serve_commands that runs the function objects that
+    ///        the application gives to parallel algorithms.
+    template <typename... Fs>
+    struct function_program
+    {
+        template <typename Environment>
+        bool operator()(Environment const& env, command volatile& c) const
+        {
+            static_assert(different(), "two function objects have one number");
+            return (run<Fs>(env, c) || ...);
+        }
+
+    private:
+        static constexpr bool different() noexcept
+        {
+            std::uint32_t const all[] = {detail::function_operation<Fs>()...};
+            for (std::size_t i = 0; i != sizeof...(Fs); ++i)
+            {
+                for (std::size_t k = 0; k != i; ++k)
+                {
+                    if (all[i] == all[k])
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        // In a function of its own: the compiler optimizes a loop less in a
+        // large function, and main has everything else.
+        template <typename F, typename Environment>
+        __attribute__((noinline)) static void run_loop(
+            Environment const& env, command volatile& c)
+        {
+            detail::function_words<F> words;
+            for (std::size_t i = 0; i != sizeof(F) / 4; ++i)
+                words.data[i] = c.arguments[detail::block_arguments + i];
+            F const f = __builtin_bit_cast(F, words);
+
+            auto const first = static_cast<std::int32_t>(c.arguments[0]);
+            auto const last = first + static_cast<std::int32_t>(c.arguments[1]);
+            env.origin() = c.arguments[2];
+            if (first < 0 || first >= last)
+                return;
+
+            // Function objects often treat the first and the last index in
+            // another way. With the first one here, and with indices that can't
+            // wrap around, the compiler moves these checks out of the loop. It
+            // has to know that the first index isn't negative, see above.
+            f(first);
+            for (std::int32_t i = first + 1; i < last; ++i)
+                f(i);
+        }
+
+        template <typename F, typename Environment>
+        static bool run(Environment const& env, command volatile& c)
+        {
+            if (c.operation != detail::function_operation<F>())
+                return false;
+
+            run_loop<F>(env, c);
+            return true;
+        }
+    };
+}    // namespace hpx::tensix::experimental
