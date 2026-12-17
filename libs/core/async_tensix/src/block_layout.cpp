@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -147,9 +148,14 @@ namespace hpx::tensix::experimental::detail {
             }
         }
 
-        address_ = core_memory::allocate(
-                       targets_, (block_size_ + 2 * halo_) * element_size_) +
+        std::size_t bytes = (block_size_ + 2 * halo_) * element_size_;
+        if (has_halo_copies())
+            bytes += sizeof(halo_copies);
+        address_ = core_memory::allocate(targets_, bytes) +
             static_cast<std::uint32_t>(halo_ * element_size_);
+
+        if (has_halo_copies())
+            write_halo_copies();
     }
 
     block_layout::~block_layout()
@@ -242,43 +248,57 @@ namespace hpx::tensix::experimental::detail {
     std::vector<std::vector<command>> block_layout::halo_commands() const
     {
         std::vector<std::vector<command>> commands(targets_.size());
-        if (halo_ == 0 || count_ == 0)
-            return commands;
-
-        auto const halo = static_cast<std::ptrdiff_t>(halo_);
-        auto const end = static_cast<std::ptrdiff_t>(block_size_);
-        auto const bytes = static_cast<std::uint32_t>(halo_ * element_size_);
-        auto const position = [this](std::size_t const block) {
-            return targets_[block].native_handle().get_device().position();
-        };
-
-        // The last elements of a block go before the first one of the next
-        // block, and the first elements after the last one of the block before.
-        // One command for both, as each command costs the application time.
-        std::size_t const blocks = (count_ + block_size_ - 1) / block_size_;
-        for (std::size_t i = 0; i != blocks; ++i)
+        if (has_halo_copies())
         {
-            bool const has_next = i + 1 != blocks;
-            if (i != 0 && has_next)
-            {
-                commands[i].push_back(copy_twice_operation.make_command(
-                    position(i + 1), address_of(-halo), address_of(end - halo),
-                    bytes, position(i - 1), address_of(end), address_of(0),
-                    bytes));
-            }
-            else if (has_next)
+            for (std::size_t i = 0; i != blocks(); ++i)
             {
                 commands[i].push_back(
-                    copy_operation.make_command(position(i + 1),
-                        address_of(-halo), address_of(end - halo), bytes));
-            }
-            else if (i != 0)
-            {
-                commands[i].push_back(copy_operation.make_command(
-                    position(i - 1), address_of(end), address_of(0), bytes));
+                    update_halo_operation.make_command(halo_copies_address()));
             }
         }
         return commands;
+    }
+
+    std::size_t block_layout::size_of(std::size_t const block) const noexcept
+    {
+        std::size_t const first = block * block_size_;
+        return first < count_ ? (std::min) (block_size_, count_ - first) : 0;
+    }
+
+    std::uint32_t block_layout::halo_copies_address() const noexcept
+    {
+        return address_of(static_cast<std::ptrdiff_t>(block_size_ + halo_));
+    }
+
+    // The last elements of a block go before the first one of the next block, and
+    // the first elements after the last one of the block before.
+    void block_layout::write_halo_copies() const
+    {
+        auto const halo = static_cast<std::ptrdiff_t>(halo_);
+        auto const end = static_cast<std::ptrdiff_t>(block_size_);
+        auto const bytes = static_cast<std::uint32_t>(halo_ * element_size_);
+        auto const core = [this](std::size_t const block) -> tensix_core& {
+            return targets_[block].native_handle().get_device();
+        };
+
+        for (std::size_t i = 0; i != blocks(); ++i)
+        {
+            halo_copies h{};
+            if (i + 1 != blocks())
+            {
+                h.copies[h.count++] = {core(i + 1).position(),
+                    address_of(-halo), address_of(end - halo), bytes};
+            }
+            if (i != 0)
+            {
+                h.copies[h.count++] = {core(i - 1).position(), address_of(end),
+                    address_of(0), bytes};
+            }
+
+            std::uint32_t words[sizeof(halo_copies) / 4];
+            std::memcpy(words, &h, sizeof(h));
+            core(i).write(halo_copies_address(), words, std::size(words));
+        }
     }
 
     void block_layout::read_block(std::size_t const block,

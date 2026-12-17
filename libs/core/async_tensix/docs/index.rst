@@ -188,6 +188,15 @@ then follow an algorithm directly, as each core runs its commands in order:
 An algorithm that is followed in this way must not read neighbors from the
 vector that it changes.
 
+``update_halo_after`` does both in one step. It wraps the function object, and
+each core copies its elements right after its part of the algorithm. This needs
+only one command for each core, and one future:
+
+.. code-block:: c++
+
+    auto f = hpx::for_each_n(
+        task, iterator(0), u.size(), update_halo_after(u, smooth{...}));
+
 The halo also has room before the first and after the last element of the vector.
 The application writes these elements with ``set_outer_halo(u, &before,
 &after)``. A function object then needs no checks for the ends.

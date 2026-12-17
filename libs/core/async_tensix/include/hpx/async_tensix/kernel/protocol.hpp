@@ -29,7 +29,7 @@ namespace hpx::tensix::experimental {
     inline constexpr std::uint32_t mailbox_address = 0x8000;
 
     /// The program uses this range to copy elements to other cores, see
-    /// copy_operation.
+    /// halo_copies.
     inline constexpr std::uint32_t buffer_address = 0x9000;
     inline constexpr std::uint32_t buffer_size = 0x1000;
 
@@ -67,7 +67,7 @@ namespace hpx::tensix::experimental {
         std::uint32_t operation;
         std::uint32_t arguments[max_arguments];
 
-        // written by the Tensix core
+        // written by the Tensix core, but see update_halo_flag
         command_status status;
         std::uint32_t results[max_results];
     };
@@ -224,19 +224,27 @@ namespace hpx::tensix::experimental {
         }
     };
 
-    /// An operation that copies words to the memory of another core, without
-    /// the application. They are there when the command has ended. Its
-    /// arguments: the position of the other core (see device_memory::position),
-    /// the address there, the address on this core, and the number of bytes.
-    inline constexpr kernel<void(
-        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)>
-        copy_operation{0x7ffffffd};
+    /// Where a core copies the elements at the ends of its part of a vector, for
+    /// its neighbors. The application writes it once, to the memory of each core.
+    struct halo_copies
+    {
+        struct copy
+        {
+            std::uint32_t position;    // see device_memory::position
+            std::uint32_t to;          // the address on the other core
+            std::uint32_t from;
+            std::uint32_t bytes;
+        };
+        static constexpr std::uint32_t max_copies = 2;
 
-    /// The same twice with one command, for a core with two neighbors.
-    inline constexpr kernel<void(std::uint32_t, std::uint32_t, std::uint32_t,
-        std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-        std::uint32_t)>
-        copy_twice_operation{0x7ffffffc};
+        std::uint32_t count;
+        copy copies[max_copies];
+    };
+
+    /// An operation that makes these copies. They are there when the command has
+    /// ended. Its argument: the address of halo_copies.
+    inline constexpr kernel<void(std::uint32_t)> update_halo_operation{
+        0x7ffffffd};
 
     ///////////////////////////////////////////////////////////////////////////
     // Function objects for the parallel algorithms. They are identified by the
@@ -283,6 +291,17 @@ namespace hpx::tensix::experimental {
             return 0x80000000 |
                 static_cast<std::uint32_t>(sizeof(F) / 4) << 24 |
                 (type_hash<F>::value & 0xffffff);
+        }
+
+        // A function object can be followed by an update of a halo, with the same
+        // command. Its operation has this bit then, and its first result, which
+        // it doesn't need, is the address of halo_copies.
+        inline constexpr std::uint32_t update_halo_flag = 1u << 27;
+
+        constexpr bool has_halo_update(std::uint32_t const operation) noexcept
+        {
+            constexpr std::uint32_t both = 0x80000000 | update_halo_flag;
+            return (operation & both) == both;
         }
 
         template <typename F>

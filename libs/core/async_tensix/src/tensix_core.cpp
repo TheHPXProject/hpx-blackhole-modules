@@ -321,11 +321,14 @@ namespace hpx::tensix::experimental {
             // the part that the Tensix core reads
             constexpr std::size_t n = 1 + command::max_arguments;
             static_assert(offsetof(command, status) == n * 4);
+            static_assert(offsetof(command, results) == (n + 1) * 4);
 
             command const& c = waiting_.front().cmd;
-            std::uint32_t words[n] = {c.operation};
+            std::uint32_t words[n + 2] = {c.operation};
             std::copy_n(c.arguments, command::max_arguments, words + 1);
-            memory_->write(command_address(submitted_++), words, n);
+            words[n + 1] = c.results[0];
+            memory_->write(command_address(submitted_++), words,
+                detail::has_halo_update(c.operation) ? n + 2 : n);
 
             active_.push_back({HPX_MOVE(waiting_.front().callback),
                 waiting_.front().results});

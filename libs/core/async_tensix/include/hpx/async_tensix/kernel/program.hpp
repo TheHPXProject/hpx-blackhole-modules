@@ -234,6 +234,19 @@ namespace hpx::tensix::experimental {
             }
         }
 
+        // Copy the elements at the ends of a block to the neighboring cores.
+        template <typename Environment>
+        void update_halo(Environment const& env, std::uint32_t const address)
+        {
+            auto const* const halo =
+                env.template pointer<halo_copies const>(address);
+            for (std::uint32_t i = 0; i != halo->count; ++i)
+            {
+                halo_copies::copy const& c = halo->copies[i];
+                env.copy_to_core(c.position, c.to, c.from, c.bytes);
+            }
+        }
+
         // the operations that all programs have
         template <typename Environment>
         bool run_common_operation(Environment const& env, command volatile& c)
@@ -245,20 +258,8 @@ namespace hpx::tensix::experimental {
                 detail::fill(env, c);
                 return true;
             }
-            return copy_operation.run(c,
-                       [&](std::uint32_t const position, std::uint32_t const to,
-                           std::uint32_t const from,
-                           std::uint32_t const bytes) {
-                           env.copy_to_core(position, to, from, bytes);
-                       }) ||
-                copy_twice_operation.run(c,
-                    [&](std::uint32_t const position1, std::uint32_t const to1,
-                        std::uint32_t const from1, std::uint32_t const bytes1,
-                        std::uint32_t const position2, std::uint32_t const to2,
-                        std::uint32_t const from2, std::uint32_t const bytes2) {
-                        env.copy_to_core(position1, to1, from1, bytes1);
-                        env.copy_to_core(position2, to2, from2, bytes2);
-                    });
+            return update_halo_operation.run(c,
+                [&](std::uint32_t const copies) { update_halo(env, copies); });
         }
     }    // namespace detail
 
@@ -268,7 +269,7 @@ namespace hpx::tensix::experimental {
     ///
     /// \param env      has fence(), which orders memory accesses and forgets
     ///                 cached values, cycles(), a clock, pointer<T>(address),
-    ///                 and copy_to_core, see copy_operation
+    ///                 and copy_to_core, see halo_copies
     /// \param handler  called as handler(env, command) for each command. Runs
     ///                 the kernel, and returns false if it doesn't know it
     template <typename Environment, typename Handler>
@@ -327,7 +328,17 @@ namespace hpx::tensix::experimental {
         bool operator()(Environment const& env, command volatile& c) const
         {
             static_assert(different(), "two function objects have one number");
-            return (run<Fs>(env, c) || ...);
+
+            std::uint32_t operation = c.operation;
+            bool const halo = detail::has_halo_update(operation);
+            if (halo)
+                operation &= ~detail::update_halo_flag;
+
+            if (!(run<Fs>(env, operation, c) || ...))
+                return false;
+            if (halo)
+                detail::update_halo(env, c.results[0]);
+            return true;
         }
 
     private:
@@ -372,9 +383,10 @@ namespace hpx::tensix::experimental {
         }
 
         template <typename F, typename Environment>
-        static bool run(Environment const& env, command volatile& c)
+        static bool run(Environment const& env, std::uint32_t const operation,
+            command volatile& c)
         {
-            if (c.operation != detail::function_operation<F>())
+            if (operation != detail::function_operation<F>())
                 return false;
 
             run_loop<F>(env, c);

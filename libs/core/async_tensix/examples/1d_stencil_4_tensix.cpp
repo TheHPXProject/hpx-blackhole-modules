@@ -248,24 +248,19 @@ struct stepper
 
         middle.set_neighbors(left[left.size() - 1], right[0]);
 
-        // each core does the second right after its part of the first
-        auto const task = policy(hpx::execution::task);
-        auto loop = hpx::for_each_n(task,
+        // each core copies the elements at its borders right after its part
+        auto loop = hpx::for_each_n(policy(hpx::execution::task),
             hpx::util::counting_iterator<index_type>(0), size,
-            hpx::nano_task(
-                heat_operator{middle.data(), next.data(), k * dt / (dx * dx)}));
-        auto halo = update_halo(task, next.vector());
+            hpx::nano_task(update_halo_after(next.vector(),
+                heat_operator{
+                    middle.data(), next.data(), k * dt / (dx * dx)})));
 
         // keeps the old partition until the new one is ready
-        return hpx::dataflow(
-            hpx::launch::sync,
-            [next = std::move(next), middle_future](
-                auto loop, auto halo) mutable {
+        return loop.then(hpx::launch::sync,
+            [next = std::move(next), middle_future](auto&& loop) mutable {
                 loop.get();
-                halo.get();
                 return std::move(next);
-            },
-            std::move(loop), std::move(halo));
+            });
     }
 
     // do all the work on 'np' partitions, 'nx' data points each, for 'nt'

@@ -62,6 +62,22 @@ namespace hpx::tensix::experimental::detail {
             return halo_;
         }
 
+        // how many blocks aren't empty, and the number of elements of a block
+        std::size_t blocks() const noexcept
+        {
+            return count_ == 0 ? 0 : (count_ - 1) / block_size_ + 1;
+        }
+        std::size_t size_of(std::size_t block) const noexcept;
+
+        // whether the Tensix cores have neighbors to copy elements to
+        bool has_halo_copies() const noexcept
+        {
+            return halo_ != 0 && blocks() > 1;
+        }
+
+        // the address of halo_copies on each target, after its elements
+        std::uint32_t halo_copies_address() const noexcept;
+
         // Copy elements to or from the memory of the application.
         void read(std::size_t first, std::size_t count, void* to) const;
         void write(std::size_t first, std::size_t count, void const* from);
@@ -82,6 +98,7 @@ namespace hpx::tensix::experimental::detail {
 
     private:
         std::vector<std::vector<command>> halo_commands() const;
+        void write_halo_copies() const;
 
         // within a block, the halo is before its first and after its last one
         void read_block(std::size_t block, std::ptrdiff_t first,

@@ -110,7 +110,7 @@ namespace hpx::tensix::experimental {
             std::uint32_t address, std::uint32_t const* from, std::size_t n);
         void read(std::uint32_t address, std::uint32_t* to, std::size_t n);
 
-        /// Where the other cores find this one, see copy_operation.
+        /// Where the other cores find this one, see halo_copies.
         std::uint32_t position() const noexcept;
 
         /// Whether the two cores can copy to each other.

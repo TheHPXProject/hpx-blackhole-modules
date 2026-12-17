@@ -388,7 +388,7 @@ void test_num_cores(std::size_t const cores)
     }
 }
 
-// Cores copy words to each other, see copy_operation
+// Cores copy words to each other, see halo_copies
 void test_copy_to_core()
 {
     auto const targets = tensix::get_local_targets();
@@ -399,6 +399,11 @@ void test_copy_to_core()
     tensix::tensix_core& last = targets.back().native_handle().get_device();
     HPX_TEST(first.can_reach(last));
     HPX_TEST_NEQ(first.position(), last.position());
+
+    // before the other memory, whose blocks are smaller than what is used
+    vector<std::uint32_t> const copies(
+        targets.size() * sizeof(tensix::halo_copies) / 4);
+    std::uint32_t const copies_base = copies.data().device_ptr().address();
 
     // all places within 16 bytes, and sizes around those of one request and of
     // the buffer, with 8 words before and after them
@@ -419,8 +424,12 @@ void test_copy_to_core()
             {
                 std::vector<std::uint32_t> expected(n + 20, 3u);
                 last.write(base, expected.data(), expected.size());
-                hpx::sync(exec, tensix::copy_operation, last.position(),
-                    base + 4 * to, base + 4 * from, 4 * n);
+
+                // count, position, to, from, bytes
+                std::uint32_t const words[] = {
+                    1, last.position(), base + 4 * to, base + 4 * from, 4 * n};
+                first.write(copies_base, words, std::size(words));
+                hpx::sync(exec, tensix::update_halo_operation, copies_base);
 
                 std::vector<std::uint32_t> result(n + 20);
                 last.read(base, result.data(), result.size());
@@ -579,6 +588,150 @@ void test_halo_task()
     update_halo(empty);
 }
 
+// Algorithms that update the halo of the vector they change
+void test_update_halo_after()
+{
+    auto const all = tensix::get_local_targets();
+    for (std::size_t cores = 1; cores <= all.size(); ++cores)
+    {
+        using hpx::execution::experimental::num_cores;
+        auto const some = policy.with(num_cores(cores));
+        auto const task = some(hpx::execution::task);
+        auto const exec = tensix::tensix_executor(
+            std::vector<tensix::target>(all.begin(), all.begin() + cores));
+        for (std::uint32_t const n : {5u, 8u, 64u, 1001u})
+        {
+            std::vector<std::uint32_t> expected(n);
+            for (std::uint32_t i = 0; i != n; ++i)
+                expected[i] = i + 3;
+
+            vector<std::uint32_t> u[2] = {
+                vector<std::uint32_t>(n, allocator<std::uint32_t>(some, 1)),
+                vector<std::uint32_t>(n, allocator<std::uint32_t>(some, 1))};
+            hpx::for_each_n(some, iterator(0), n,
+                tensix::update_halo_after(
+                    u[0], set_index{u[0].data().device_ptr(), 3u}));
+
+            // each step needs the neighbors of the one before
+            for (int t = 0; t != 20; ++t)
+            {
+                auto& to = u[(t + 1) % 2];
+                add_neighbors const f{
+                    const_data(u[t % 2]), to.data().device_ptr(), n};
+                if (t % 4 == 0)
+                {
+                    hpx::for_each_n(task, iterator(0), n,
+                        hpx::nano_task(tensix::update_halo_after(to, f)))
+                        .get();
+                }
+                else if (t % 4 == 1)
+                {
+                    hpx::for_each_n(some, iterator(0), n,
+                        tensix::update_halo_after(to, hpx::nano_task(f)));
+                }
+                else if (t % 4 == 2)
+                {
+                    hpx::for_each(policy.on(exec), iterator(0), iterator(n),
+                        tensix::update_halo_after(to, f));
+                }
+                else
+                {
+                    // without a halo first, and then for the elements
+                    hpx::for_each_n(some, iterator(0), n, f);
+                    hpx::for_each(some, to.begin(), to.end(),
+                        tensix::update_halo_after(to, increment_element{}));
+                }
+
+                std::vector<std::uint32_t> const old = expected;
+                for (std::uint32_t i = 0; i != n; ++i)
+                {
+                    expected[i] = (i == 0 ? 0 : old[i - 1]) + 10 * old[i] +
+                        (i == n - 1 ? 0 : old[i + 1]) + (t % 4 == 3 ? 1 : 0);
+                }
+            }
+            HPX_TEST(to_host(u[0]) == expected);
+        }
+
+        // one command for each core does both
+        auto const commands = [&](std::size_t const core) {
+            std::uint32_t submitted = 0;
+            all[core].native_handle().get_device().read(
+                tensix::mailbox_address, &submitted, 1);
+            return submitted;
+        };
+        {
+            vector<std::uint32_t> v(
+                4 * cores, allocator<std::uint32_t>(some, 1));
+            std::vector<std::uint32_t> before(cores);
+            for (std::size_t c = 0; c != cores; ++c)
+                before[c] = commands(c);
+            hpx::for_each_n(some, iterator(0), 4 * cores,
+                tensix::update_halo_after(
+                    v, set_index{v.data().device_ptr(), 0u}));
+            for (std::size_t c = 0; c != cores; ++c)
+                HPX_TEST_EQ(commands(c), before[c] + 1);
+        }
+
+        // the largest function object, and a halo of several elements
+        std::uint32_t const n = 40;
+        vector<float> a(n, 2.0f, allocator<float>(some));
+        vector<float> b(n, 3.0f, allocator<float>(some));
+        vector<float> to(n, allocator<float>(some, 3));
+        hpx::for_each_n(some, iterator(0), n,
+            tensix::update_halo_after(to,
+                add_scaled{const_data(a), const_data(b), to.data().device_ptr(),
+                    {1.0f, 0.0f, 0.0f, 2.0f}}));
+        HPX_TEST(to_host(to) == std::vector<float>(n, 8.0f));
+        std::uint32_t const begin = to.data().device_ptr().address();
+        for (std::size_t c = 1; c != cores; ++c)
+        {
+            float before[3] = {};
+            all[c].native_handle().get_device().read(
+                begin - 12, reinterpret_cast<std::uint32_t*>(before), 3);
+            HPX_TEST(
+                before[0] == 8.0f && before[1] == 8.0f && before[2] == 8.0f);
+        }
+
+        // no halo, no elements, no vector
+        vector<std::uint32_t> plain(10, 1u, allocator<std::uint32_t>(some));
+        hpx::for_each(some, plain.begin(), plain.end(),
+            tensix::update_halo_after(plain, increment_element{}));
+        HPX_TEST(to_host(plain) == std::vector<std::uint32_t>(10, 2u));
+        vector<std::uint32_t> const nothing;
+        hpx::for_each(some, plain.begin(), plain.end(),
+            tensix::update_halo_after(nothing, increment_element{}));
+        HPX_TEST(to_host(plain) == std::vector<std::uint32_t>(10, 3u));
+
+        // only a part of the vector
+        vector<std::uint32_t> v(4 * cores, allocator<std::uint32_t>(some, 1));
+        expect_error(hpx::error::bad_parameter, "all elements", [&] {
+            hpx::for_each_n(some, iterator(0), 4 * cores - 1,
+                tensix::update_halo_after(
+                    v, set_index{v.data().device_ptr(), 0u}));
+        });
+        if (cores != all.size())
+        {
+            expect_error(hpx::error::bad_parameter, "other Tensix cores", [&] {
+                vector<std::uint32_t> const w(4 * all.size(),
+                    allocator<std::uint32_t>(
+                        std::vector<tensix::target>(all.end() - 1, all.end()),
+                        1));
+                hpx::for_each_n(policy.with(num_cores(1)), iterator(0),
+                    4 * all.size(),
+                    tensix::update_halo_after(
+                        w, set_index{v.data().device_ptr(), 0u}));
+            });
+        }
+
+        // an error reaches the application
+        expect_error(hpx::error::kernel_error, "know", [&] {
+            hpx::for_each_n(some, iterator(0), 4 * cores,
+                tensix::update_halo_after(
+                    v, unknown_function{v.data().device_ptr()}));
+        });
+    }
+}
+
 // Memory that is in use on only some of the cores
 void test_common_memory()
 {
@@ -618,6 +771,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
         test_copy_to_core();
         test_halo();
         test_halo_task();
+        test_update_halo_after();
         test_outer_halo();
         test_common_memory();
         survivor = vector<float>(10);

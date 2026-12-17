@@ -72,7 +72,7 @@ namespace hpx::tensix::experimental {
         /// Called after the program has executed stop_operation.
         virtual void stop() = 0;
 
-        /// Where the other Tensix cores find this one, see copy_operation. Only
+        /// Where the other Tensix cores find this one, see halo_copies. Only
         /// those whose memory has the same type can reach it.
         virtual std::uint32_t position() const noexcept = 0;
     };
