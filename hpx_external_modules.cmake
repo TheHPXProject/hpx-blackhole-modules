@@ -11,6 +11,7 @@ hpx_add_external_modules(
   blackhole
   MINIMUM_HPX_VERSION 2.1.0
   CORE async_tensix
+  FULL parcelport_blackhole
   PACKAGE_INCLUDES HPX_SetupTensix
 )
 
@@ -28,6 +29,23 @@ if(HPX_WITH_TENSIX)
   endif()
 
   hpx_add_config_define(HPX_HAVE_TENSIX)
+endif()
+
+hpx_option(
+  HPX_WITH_PARCELPORT_BLACKHOLE
+  BOOL
+  "Enable the parcelport that connects the CPUs of a Tenstorrent Blackhole card, for applications that run on these CPUs (default: ON)"
+  ON
+  CATEGORY "Parcelport"
+  ADVANCED
+)
+
+if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_BLACKHOLE)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    hpx_error("HPX_WITH_PARCELPORT_BLACKHOLE=ON requires Linux")
+  endif()
+
+  hpx_add_config_define(HPX_HAVE_PARCELPORT_BLACKHOLE)
 endif()
 
 include(HPX_SetupTensix)
