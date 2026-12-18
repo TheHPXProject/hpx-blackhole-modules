@@ -89,11 +89,13 @@ namespace hpx::parcelset::policies::blackhole {
         // the blocks are mapped, so they are aligned to a page
         std::uint64_t& ready_at(unsigned char* block) noexcept
         {
-            return *static_cast<std::uint64_t*>(static_cast<void*>(block));
+            void* const ready = block;
+            return *static_cast<std::uint64_t*>(ready);
         }
         control& control_at(unsigned char* block, std::size_t node) noexcept
         {
-            return static_cast<control*>(static_cast<void*>(block))[node + 1];
+            void* const controls = block;
+            return static_cast<control*>(controls)[node + 1];
         }
 
         std::uint64_t get(std::uint64_t& value) noexcept
