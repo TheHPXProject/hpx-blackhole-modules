@@ -33,6 +33,33 @@ inline constexpr tensix::kernel<void(std::uint32_t)> unknown_with_index{5};
 // Function objects for the parallel algorithms. They are plain C++: the
 // pointers are block_ptr<T> on the Tensix core (or T*, for algorithms that only
 // use one), and device_ptr<T> in the application.
+// Kernels written as function objects: their members are the arguments, and
+// the same code runs on both sides
+struct sum_below
+{
+    std::uint32_t n;
+
+    std::uint32_t operator()() const
+    {
+        std::uint32_t sum = 0;
+        for (std::uint32_t i = 0; i != n; ++i)
+            sum += i;
+        return sum;
+    }
+};
+
+struct scale_both
+{
+    float a;
+    float b;
+    float factor;
+
+    two_values operator()() const
+    {
+        return {factor * a + factor * b, 2};
+    }
+};
+
 template <typename Pointer>
 struct set_index
 {
@@ -159,6 +186,7 @@ struct test_program
                 tensix::for_each_element<increment_element,
                     Pointer<std::uint32_t>>,
                 tensix::for_each_element<move_particle, Pointer<particle>>>()(
-                env, c);
+                env, c) ||
+            tensix::call_program<sum_below, scale_both>()(env, c);
     }
 };

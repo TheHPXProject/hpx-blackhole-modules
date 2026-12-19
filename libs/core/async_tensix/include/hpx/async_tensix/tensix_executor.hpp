@@ -9,6 +9,7 @@
 #pragma once
 
 #include <hpx/config.hpp>
+#include <hpx/async_tensix/core_pool.hpp>
 #include <hpx/async_tensix/get_targets.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/async_tensix/target.hpp>
@@ -46,21 +47,26 @@ namespace hpx::tensix::experimental {
         {
         };
 
-        // What an executor is asked to run. The parallel algorithms give it
-        // their own function objects, for which algorithms.hpp has specializations.
+        // What an executor is asked to run: a kernel (see kernel), or a
+        // kernel written as a function object (see call_kernel). The parallel
+        // algorithms give it their own function objects, for which
+        // algorithms.hpp has specializations.
         HPX_CXX_CORE_EXPORT template <typename F>
         struct kernel_of
         {
-            static_assert(is_kernel<F>::value,
+            static_assert(is_kernel<F>::value || is_call_kernel_v<F>,
                 "tensix_executor can only run kernels for Tensix cores (see "
-                "hpx::tensix::experimental::kernel), and the algorithms "
-                "hpx::for_each and hpx::for_each_n, not other functions of the "
-                "application");
+                "hpx::tensix::experimental::kernel and call_kernel), and the "
+                "algorithms hpx::for_each and hpx::for_each_n, not other "
+                "functions of the application");
 
-            static constexpr F const& call(
+            static constexpr auto call(
                 F const& f, std::vector<target> const&) noexcept
             {
-                return f;
+                if constexpr (is_kernel<F>::value)
+                    return f;
+                else
+                    return call_kernel<F>{f};
             }
         };
 
@@ -148,8 +154,9 @@ namespace hpx::tensix::experimental {
     ///
     /// Only kernels (see kernel) can run on a Tensix core, not functions of the
     /// application. The executor has targets, whose cores have to exist until
-    /// all its kernels have ended. The kernels of a core run one after the
-    /// other, in the order in which they were started.
+    /// all its kernels have ended: the application keeps them, or gives the
+    /// executor an owner of them to keep. The kernels of a core run one after
+    /// the other, in the order in which they were started.
     ///
     /// With this executor, the parallel algorithms hpx::for_each and
     /// hpx::for_each_n run function objects on the Tensix cores, see
@@ -182,6 +189,39 @@ namespace hpx::tensix::experimental {
                 std::make_shared<std::vector<target> const>(HPX_MOVE(targets)))
         {
             HPX_ASSERT(!targets_->empty());
+        }
+
+        /// The same, and keeps \a owner as long as the executor or a copy of
+        /// it exists: what owns the cores of the targets, for instance, so
+        /// that they exist as long as the executor can use them.
+        ///
+        /// \param targets  at least one
+        tensix_executor(
+            std::vector<target> targets, std::shared_ptr<void const> owner)
+        {
+            // The owner first, so that it is destroyed after the targets,
+            // which refer to its cores
+            struct owned
+            {
+                std::shared_ptr<void const> owner;
+                std::vector<target> targets;
+            };
+            auto const o = std::make_shared<owned const>(
+                owned{HPX_MOVE(owner), HPX_MOVE(targets)});
+
+            // shares the ownership of o, and points to its targets
+            targets_ =
+                std::shared_ptr<std::vector<target> const>(o, &o->targets);
+            HPX_ASSERT(!targets_->empty());
+        }
+
+        /// The cores that a core_pool has handed out: they go back to the pool
+        /// when the executor and all its copies are gone.
+        ///
+        /// \param t  not empty
+        explicit tensix_executor(leased_targets t)
+          : tensix_executor(HPX_MOVE(t.targets), HPX_MOVE(t.owner))
+        {
         }
 
         /// The targets on which kernels run, at least one. Throws if there is

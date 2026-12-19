@@ -140,9 +140,16 @@ namespace hpx::tensix::experimental {
 
     ttsim_memory::ttsim_memory(std::string const& library, unsigned const x,
         unsigned const y, std::string const& program)
+      : ttsim_memory(library, x, y, detail::read_program(program))
+    {
+    }
+
+    ttsim_memory::ttsim_memory(std::string const& library, unsigned const x,
+        unsigned const y, std::vector<std::uint32_t> program)
     {
         detail::check_position(x, y);
-        data_ = std::make_unique<data>(data{detail::read_program(program),
+        detail::check_program(program);
+        data_ = std::make_unique<data>(data{HPX_MOVE(program),
             simulator::get(library), x | std::uint64_t(y) << 6});
         detail::hold_processors(*data_);
     }

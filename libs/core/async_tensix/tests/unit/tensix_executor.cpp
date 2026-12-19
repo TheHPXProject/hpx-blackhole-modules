@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -123,6 +124,67 @@ void test_async()
         return hpx::async(exec, add, h.get(), 10u);
     });
     HPX_TEST_EQ(g.get(), 13u);
+}
+
+// Kernels written as function objects, compiled for both sides: the members
+// are the arguments, the result is that of the call operator
+void test_call()
+{
+    // what can be a kernel written as a function object, and its number
+    static_assert(tensix::is_call_kernel_v<sum_below>);
+    static_assert(tensix::is_call_kernel_v<scale_both>);
+    static_assert(!tensix::is_call_kernel_v<int>);
+    static_assert(!tensix::is_call_kernel_v<two_values>);    // no operator()
+    static_assert(tensix::call_kernel<sum_below>::operation !=
+        tensix::call_kernel<scale_both>::operation);
+
+    auto core = make_core();
+    tensix::tensix_executor exec(*core);
+
+    sum_below const sum{10};
+    HPX_TEST_EQ(hpx::async(exec, sum).get(), 45u);
+    HPX_TEST_EQ(sum(), 45u);    // the same on this side
+
+    // a result of two words
+    two_values const r = exec.async_execute(scale_both{1.0f, 2.5f, 2.0f}).get();
+    HPX_TEST_EQ(r.sum, 7.0f);
+    HPX_TEST_EQ(r.count, 2u);
+    HPX_TEST_EQ(exec.sync_execute(sum_below{4}), 6u);
+
+    // the same kernels on the CPUs, as HPX tasks, with the same results
+    hpx::execution::parallel_executor const cpus;
+    HPX_TEST_EQ(hpx::async(cpus, sum).get(), 45u);
+    two_values const s = hpx::async(cpus, scale_both{1.0f, 2.5f, 2.0f}).get();
+    HPX_TEST_EQ(s.sum, r.sum);
+    HPX_TEST_EQ(s.count, r.count);
+}
+
+// An executor that owns its core: the core exists as long as the executor or
+// a copy of it does, and no longer
+void test_owner()
+{
+    std::shared_ptr<tensix::tensix_core> core = make_core();
+    std::weak_ptr<tensix::tensix_core> const alive = core;
+
+    std::optional<tensix::tensix_executor> copy;
+    {
+        tensix::tensix_executor const exec(
+            std::vector<tensix::target>(1, tensix::target(*core)), core);
+        core.reset();    // the executor keeps it now
+        HPX_TEST(!alive.expired());
+        HPX_TEST_EQ(hpx::async(exec, add, 40u, 2u).get(), 42u);
+
+        copy = exec;
+        HPX_TEST(*copy == exec);
+    }
+
+    // the copy still has it
+    HPX_TEST(!alive.expired());
+    HPX_TEST_EQ(hpx::async(*copy, add, 1u, 2u).get(), 3u);
+
+    // and the last copy destroys it (which stops its program)
+    copy.reset();
+    HPX_TEST(alive.expired());
 }
 
 // more commands than fit into the ring, which have to keep their order
@@ -324,6 +386,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
     if (vm["cores"].as<unsigned>() >= 2)
         test_targets();
     test_async();
+    test_call();
+    test_owner();
     test_order();
     test_many_threads();
     test_bulk(1);

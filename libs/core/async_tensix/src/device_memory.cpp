@@ -5,6 +5,7 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <hpx/config.hpp>
+#include <hpx/async_tensix/detail/core_lock.hpp>
 #include <hpx/async_tensix/detail/tensix_tile.hpp>
 #include <hpx/async_tensix/device_memory.hpp>
 #include <hpx/modules/errors.hpp>
@@ -240,12 +241,14 @@ namespace hpx::tensix::experimental {
     struct card_memory::data
     {
         data(unsigned const x, unsigned const y, unsigned const index,
-            std::string const& name)
-          : program(detail::read_program(name))
+            std::vector<std::uint32_t> image)
+          : program((detail::check_program(image), HPX_MOVE(image)))
           , position(x | y << 6)
           , memory("/dev/mem")
-          , registers((check_node(memory, x, y, index), memory), index, x, y,
-                detail::tensix_niu)
+          // Check the node and the position first, then take the core before
+          // any window points at it: another process may be using it.
+          , lock((check_node(memory, x, y, index), x), y)
+          , registers(memory, index, x, y, detail::tensix_niu)
         {
             // These registers can be read even if the tile has no clock.
             auto const niu = [this](std::uint32_t const offset) {
@@ -291,13 +294,20 @@ namespace hpx::tensix::experimental {
         std::vector<std::uint32_t> program;
         std::uint32_t position;
         file memory;
+        detail::core_lock lock;    // released after the windows below
         window registers;
         std::unique_ptr<window> l1;
     };
 
     card_memory::card_memory(unsigned const x, unsigned const y,
         unsigned const window, std::string const& program)
-      : data_(std::make_unique<data>(x, y, window, program))
+      : card_memory(x, y, window, detail::read_program(program))
+    {
+    }
+
+    card_memory::card_memory(unsigned const x, unsigned const y,
+        unsigned const window, std::vector<std::uint32_t> program)
+      : data_(std::make_unique<data>(x, y, window, HPX_MOVE(program)))
     {
     }
 

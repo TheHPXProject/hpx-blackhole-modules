@@ -32,6 +32,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 // only for the Tensix core
 #if defined(__riscv) && __riscv_xlen == 32
@@ -390,6 +391,87 @@ namespace hpx::tensix::experimental {
                 return false;
 
             run_loop<F>(env, c);
+            return true;
+        }
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief A handler for serve_commands that runs kernels written as
+    ///        function objects (see call_kernel): it calls the function object
+    ///        once and stores its result.
+    ///
+    /// The same function objects are compiled for the application, which runs
+    /// them with tensix_executor, for instance
+    /// \code
+    ///     // kernels.hpp, included by both sides
+    ///     struct scale
+    ///     {
+    ///         float value, factor;
+    ///         float operator()() const { return value * factor; }
+    ///     };
+    ///
+    ///     // the program for the Tensix cores
+    ///     serve_commands(kernel_environment(), call_program<scale>());
+    ///
+    ///     // the application
+    ///     hpx::future<float> f = hpx::async(exec, scale{2.0f, 3.0f});
+    /// \endcode
+    template <typename... Fs>
+    struct call_program
+    {
+        template <typename Environment>
+        bool operator()(Environment const&, command volatile& c) const
+        {
+            static_assert(different(), "two function objects have one number");
+            std::uint32_t const operation = c.operation;
+            return (run<Fs>(operation, c) || ...);
+        }
+
+    private:
+        static constexpr bool different() noexcept
+        {
+            std::uint32_t const all[] = {detail::call_operation<Fs>()...};
+            for (std::size_t i = 0; i != sizeof...(Fs); ++i)
+            {
+                for (std::size_t k = 0; k != i; ++k)
+                {
+                    if (all[i] == all[k])
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        template <typename F>
+        static bool run(std::uint32_t const operation, command volatile& c)
+        {
+            static_assert(detail::is_call_object<F>::value,
+                "see call_kernel for what a kernel written as a function "
+                "object must be");
+            if (operation != detail::call_operation<F>())
+                return false;
+
+            // the function object from the arguments, as it was written
+            detail::function_words<F> words;
+            for (std::size_t i = 0; i != sizeof(F) / 4; ++i)
+                words.data[i] = c.arguments[i];
+            F const f = __builtin_bit_cast(F, words);
+
+            using result_type = detail::call_result_t<F>;
+            if constexpr (std::is_void_v<result_type>)
+            {
+                f();
+            }
+            else
+            {
+                struct result_words
+                {
+                    std::uint32_t data[sizeof(result_type) / 4];
+                };
+                auto const r = __builtin_bit_cast(result_words, f());
+                for (std::size_t i = 0; i != sizeof(result_type) / 4; ++i)
+                    c.results[i] = r.data[i];
+            }
             return true;
         }
     };
