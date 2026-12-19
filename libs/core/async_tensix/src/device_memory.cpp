@@ -220,6 +220,18 @@ namespace hpx::tensix::experimental {
         };
 
         // The checks that don't access the Tensix core
+        // Only the L2CPUs of the card can reach its Tensix cores through
+        // /dev/mem. Elsewhere, for instance on a host as root, the physical
+        // addresses of the windows are other devices or memory: refuse before
+        // /dev/mem is opened.
+        void check_platform()
+        {
+#if !defined(__riscv)
+            check(false,
+                "card_memory runs only on the L2CPUs of a Blackhole card");
+#endif
+        }
+
         void check_node(file const& memory, unsigned const x, unsigned const y,
             unsigned const index)
         {
@@ -242,7 +254,8 @@ namespace hpx::tensix::experimental {
     {
         data(unsigned const x, unsigned const y, unsigned const index,
             std::vector<std::uint32_t> image)
-          : program((detail::check_program(image), HPX_MOVE(image)))
+          : program((check_platform(), detail::check_program(image),
+                HPX_MOVE(image)))
           , position(x | y << 6)
           , memory("/dev/mem")
           // Check the node and the position first, then take the core before
