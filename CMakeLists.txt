@@ -17,9 +17,10 @@ if(NOT HPX_REPOSITORY)
 endif()
 
 if(NOT HPX_COMMIT)
-  # TODO: a fixed commit, once HPX has HPX_WITH_EXTERNAL_MODULES (pull request
-  # 8680) and hpx::atomic_thread_fence (8683)
-  set(HPX_COMMIT "master")
+  # A fixed commit of HPX's master that has everything these modules need:
+  # HPX_WITH_EXTERNAL_MODULES (pull request 8680) and hpx::atomic_thread_fence
+  # (8683). The nightly CI runs use master instead.
+  set(HPX_COMMIT "01ba56f3b26474ee2e9d488688ca9a277c771f59")
 endif()
 
 enable_testing()
