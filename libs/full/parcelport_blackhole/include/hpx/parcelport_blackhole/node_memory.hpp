@@ -1,0 +1,76 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+#pragma once
+
+#include <hpx/config.hpp>
+
+#if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/modules/runtime_configuration.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace hpx::parcelset::policies::blackhole {
+
+    // A node of a Tenstorrent Blackhole card is one of its L2CPUs, which run
+    // their own Linux each. Every node has a block of memory that the others
+    // can write to over the network of the chip (NoC). Writes go through the
+    // caches of the node that owns the memory, so it can poll there. Reading
+    // the memory of another node is slow.
+    //
+    // The memory isn't cleared when a program ends.
+    class HPX_EXPORT node_memory
+    {
+    public:
+        static constexpr std::size_t size = std::size_t(16) << 20;
+        // used by connect() and barrier(), at the beginning of the block
+        static constexpr std::size_t control_size = 4096;
+
+        // Map the memory of all nodes, if hpx.parcel.blackhole.nodes > 1.
+        static void init(util::runtime_configuration& cfg);
+
+        static bool enabled() noexcept
+        {
+            return !blocks_.empty();
+        }
+        static int rank() noexcept
+        {
+            return static_cast<int>(rank_);
+        }
+        static int num_nodes() noexcept
+        {
+            return static_cast<int>(blocks_.size());
+        }
+        static std::string get_processor_name();
+
+        // the block of a node, mapped into this process
+        static unsigned char* block(std::size_t node) noexcept
+        {
+            return blocks_[node];
+        }
+
+        // Wait for all nodes, and clear the memory of this one.
+        static void connect();
+
+        // Wait for all nodes, and for everything they have written before.
+        static void barrier() noexcept;
+
+    private:
+        static std::size_t rank_;
+        static std::vector<unsigned char*> blocks_;
+        static std::vector<std::uint64_t> tokens_;
+        static std::uint64_t barriers_;
+
+        // the settings that all nodes have to agree on, and whether to check
+        static std::uint64_t settings_;
+        static bool uniform_check_;
+    };
+}    // namespace hpx::parcelset::policies::blackhole
+
+#endif

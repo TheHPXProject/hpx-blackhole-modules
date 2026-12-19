@@ -16,6 +16,9 @@ on its RISC-V CPUs.
 * ``async_tensix``: runs kernels and ``hpx::for_each`` on the Tensix cores, see
   its `documentation <libs/core/async_tensix/docs/index.rst>`_. The example
   ``1d_stencil_4_tensix`` is a 1D stencil.
+* ``parcelport_blackhole``: connects the localities on the four CPUs of a card
+  over the network of the chip, see its `documentation
+  <libs/full/parcelport_blackhole/docs/index.rst>`_.
 
 Building
 ========
@@ -28,7 +31,9 @@ The modules are built as a part of HPX:
           -DHPX_WITH_EXTERNAL_MODULES=https://github.com/TheHPXProject/hpx-blackhole-modules.git ...
 
 This can also be the path of a local directory. ``-DHPX_WITH_TENSIX=OFF`` leaves
-out the support for the Tensix cores.
+out the support for the Tensix cores, ``-DHPX_WITH_PARCELPORT_BLACKHOLE=OFF`` the
+parcelport. The parcelport is also left out without ``HPX_WITH_NETWORKING`` or
+``HPX_WITH_DISTRIBUTED_RUNTIME``.
 
 HPX needs the option ``HPX_WITH_EXTERNAL_MODULES`` and the function
 ``hpx::atomic_thread_fence``.
@@ -40,8 +45,9 @@ Programs for the Tensix cores need Tenstorrent's compiler `sfpi
 Testing without a card
 ======================
 
-The tests and the example also run in Tenstorrent's simulator `ttsim
-<https://github.com/tenstorrent/ttsim>`_. This directory can be built for that. It
+The tests and the example for the Tensix cores also run in Tenstorrent's simulator
+`ttsim <https://github.com/tenstorrent/ttsim>`_. The tests of the parcelport use
+files instead of the memory of the card. This directory can be built for that. It
 fetches HPX and builds it with the modules:
 
 .. code-block:: shell-session

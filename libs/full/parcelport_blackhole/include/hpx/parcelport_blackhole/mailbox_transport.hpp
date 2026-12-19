@@ -1,0 +1,155 @@
+//  Copyright (c) 2026 Christopher Taylor
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+#pragma once
+
+#include <hpx/config.hpp>
+#include <hpx/assert.hpp>
+
+#if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/modules/parcelport_mailbox.hpp>
+#include <hpx/modules/type_support.hpp>
+#include <hpx/parcelport_blackhole/device_memcpy.hpp>
+#include <hpx/parcelport_blackhole/locality.hpp>
+#include <hpx/parcelport_blackhole/node_memory.hpp>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+namespace hpx::parcelset::policies::blackhole {
+
+    // What mailbox::mailbox_array needs: plain writes into the memory of the
+    // other node, see node_memory.
+    class mailbox_transport
+    {
+    public:
+        static constexpr char const* name = "blackhole";
+        static constexpr bool report_stalls = false;
+
+        static constexpr std::size_t scratch_bytes(std::size_t) noexcept
+        {
+            return node_memory::control_size;
+        }
+        static constexpr std::size_t credit_batch(std::size_t slots) noexcept
+        {
+            return slots > 1 ? slots / 2 : 1;
+        }
+
+        unsigned char* allocate(mailbox::mailbox_layout const& layout)
+        {
+            HPX_ASSERT(layout.bytes() <= node_memory::size);
+            node_memory::connect();
+            return base_ = node_memory::block(layout.my_pe);
+        }
+
+        static constexpr void progress() noexcept {}
+        static constexpr void progress_probe(std::size_t) noexcept {}
+        static constexpr void progress_to(std::size_t) noexcept {}
+        static constexpr bool send_ready(std::size_t) noexcept
+        {
+            return true;
+        }
+        static constexpr bool credit_ready(std::size_t) noexcept
+        {
+            return true;
+        }
+
+        class batch
+        {
+        public:
+            static constexpr std::size_t max_pages =
+                (std::numeric_limits<std::size_t>::max)();
+
+            batch(mailbox_transport& transport, std::size_t dst) noexcept
+              : transport_(transport)
+              , dst_(dst)
+            {
+            }
+
+            void put_page(std::size_t, unsigned char* const to,
+                unsigned char const* const from,
+                std::size_t const count) noexcept
+            {
+                // Pages are aligned. Their size is a multiple of 8, so copy
+                // whole words: every access is a packet of its own.
+                device_memcpy(
+                    transport_.remote(dst_, to), from, (count + 7) / 8 * 8);
+            }
+
+            void publish(std::size_t, std::uint32_t* const counter,
+                std::uint32_t const value) noexcept
+            {
+                transport_.put_credit(dst_, counter, value);
+            }
+
+        private:
+            mailbox_transport& transport_;
+            std::size_t dst_;
+        };
+
+        // also orders the new value of the counter after all earlier accesses
+        void put_credit(std::size_t const dst, std::uint32_t* const counter,
+            std::uint32_t const value) noexcept
+        {
+            // waits until earlier writes have arrived at the other node
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            hpx::atomic_ref<std::uint32_t>(*remote(dst, counter))
+                .store(value, std::memory_order_relaxed);
+        }
+
+        static constexpr void describe(std::size_t, char*, std::size_t) noexcept
+        {
+        }
+
+    private:
+        template <typename T>
+        T* remote(std::size_t const dst, T* const p) const noexcept
+        {
+            // the blocks are aligned, so the result is aligned as p is
+            void* const to = node_memory::block(dst) +
+                (reinterpret_cast<unsigned char*>(p) - base_);
+            return static_cast<T*>(to);
+        }
+
+        unsigned char* base_ = nullptr;
+    };
+
+    // What the parcelport_mailbox module has to know about this parcelport.
+    struct mailbox_policy
+    {
+        struct environment : node_memory
+        {
+            static int size() noexcept
+            {
+                return num_nodes();
+            }
+        };
+        using mailbox_type = mailbox::mailbox_array<mailbox_transport>;
+        using locality_type = locality;
+
+        static constexpr char const* name = "blackhole";
+        static constexpr char const* verbose_variable = "BLACKHOLE_PP_VERBOSE";
+        static constexpr bool deferred_dispatch = false;
+        static constexpr bool needs_poll = false;
+
+        static constexpr bool thread_multiple() noexcept
+        {
+            return true;
+        }
+        static void barrier() noexcept
+        {
+            if (node_memory::enabled())
+                node_memory::barrier();
+        }
+
+        inline static std::atomic<bool> discard_received{false};
+    };
+}    // namespace hpx::parcelset::policies::blackhole
+
+#endif
