@@ -82,7 +82,8 @@ jobs:
     - name: Build and test
       shell: bash
       run: |
-          # without the simulator, its tests would be missing: two of the module
-          # and two of the example
-          test "$(ctest --test-dir build --show-only | grep -c '_ttsim')" -eq 4
+          # without the simulator, its tests would be missing: four of the
+          # module (algorithms, executor, core pool, kernels) and two of the
+          # example
+          test "$(ctest --test-dir build --show-only | grep -c '_ttsim')" -eq 6
           cmake --build build --target check
