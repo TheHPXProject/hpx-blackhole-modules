@@ -55,6 +55,22 @@ set(HPX_TENSIX_EMBED_SCRIPT
     ${CMAKE_CURRENT_LIST_DIR}/HPX_TensixEmbedProgram.cmake
 )
 
+# used by add_hpx_tensix_program for the digests of the programs, and to take
+# programs built elsewhere
+set(HPX_TENSIX_IMAGE_SCRIPT
+    ${CMAKE_CURRENT_LIST_DIR}/HPX_TensixProgramImage.cmake
+)
+
+# Tenstorrent's compiler exists only for x86_64: a build on the nodes of a card
+# takes the programs that a build on a host compiled, from its directory
+# tensix_programs (see add_hpx_tensix_program)
+set(HPX_TENSIX_PROGRAM_DIR
+    ""
+    CACHE
+      PATH
+      "Take the programs for the Tensix cores from this directory instead of compiling them"
+)
+
 # The headers for the programs: in this repository, or where HPX is installed
 # (this file is in <prefix>/<lib>/cmake/HPX, and <lib> may have two parts)
 set(HPX_TENSIX_INCLUDE_DIR)
@@ -80,11 +96,15 @@ endforeach()
 #     [DEPENDS <files>]
 #     [LINKER_SCRIPT <file>]
 #     [COMPILE_FLAGS <flags>]
-#     [VECTOR_UNIT])
+#     [VECTOR_UNIT]
+#     [IMAGE <file>.bin])
 #
 # Adds the target <name> that compiles a program for Tensix cores to
 # <name>.bin in the current binary directory. See
-# hpx/async_tensix/kernel/program.hpp.
+# hpx/async_tensix/kernel/program.hpp. With the program comes <name>.digest,
+# a digest of what it was made from: the sources or the kernels, the headers of
+# HPX it includes, and the flags. Both are copied to the directory
+# tensix_programs of the top binary directory as well.
 #
 # The program comes from one of
 # SOURCES        files that make it, with a main that calls serve_commands
@@ -108,6 +128,14 @@ endforeach()
 # VECTOR_UNIT    for a program that uses Tenstorrent's types for the vector unit
 #                (sfpi.h). Only processors T0 to T2 can run it, and with the
 #                vector instructions of the RISC-V processor itself only T2
+# IMAGE          the program compiled elsewhere, instead of compiling it here:
+#                Tenstorrent's compiler exists only for x86_64, so a build on
+#                the nodes of a card takes the programs of a build on a host.
+#                <file>.digest has to come with it, and has to be the digest of
+#                what the program is made from here, or the build fails. The
+#                other arguments are those of the build that compiled it. If
+#                HPX_TENSIX_PROGRAM_DIR is set, IMAGE is <dir>/<name>.bin by
+#                default: the directory tensix_programs of that build
 #
 # For instance:
 #
@@ -122,7 +150,7 @@ endforeach()
 # ~~~
 function(add_hpx_tensix_program name)
   cmake_parse_arguments(
-    program "VECTOR_UNIT" "LINKER_SCRIPT;HEADER;TARGET"
+    program "VECTOR_UNIT" "LINKER_SCRIPT;HEADER;TARGET;IMAGE"
     "SOURCES;CALL;FUNCTION;DEPENDS;COMPILE_FLAGS" ${ARGN}
   )
 
@@ -165,7 +193,18 @@ function(add_hpx_tensix_program name)
     endif()
   endif()
 
-  if(NOT HPX_TENSIX_CXX_COMPILER OR NOT HPX_TENSIX_OBJCOPY)
+  # a program compiled elsewhere
+  set(image ${program_IMAGE})
+  if(NOT image AND HPX_TENSIX_PROGRAM_DIR)
+    set(image ${HPX_TENSIX_PROGRAM_DIR}/${name}.bin)
+  endif()
+  if(image)
+    get_filename_component(
+      image ${image} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+  endif()
+
+  if(NOT image AND (NOT HPX_TENSIX_CXX_COMPILER OR NOT HPX_TENSIX_OBJCOPY))
     hpx_error(
       "add_hpx_tensix_program(${name}): can't find Tenstorrent's compiler (riscv-tt-elf-g++), set SFPI_ROOT to its directory"
     )
@@ -236,7 +275,7 @@ int main()
     set(linker_script ${HPX_TENSIX_LINKER_SCRIPT})
   endif()
 
-  if(program_VECTOR_UNIT)
+  if(program_VECTOR_UNIT AND NOT image)
     # <sfpi>/compiler/bin/riscv-tt-elf-g++
     get_filename_component(sfpi ${HPX_TENSIX_CXX_COMPILER} DIRECTORY)
     set(target_flags -mcpu=tt-bh-vector-tensix -I${sfpi}/../../include)
@@ -248,21 +287,87 @@ int main()
   # what the program needs doesn't depend on HPX
   file(GLOB headers ${HPX_TENSIX_INCLUDE_DIR}/hpx/async_tensix/kernel/*.hpp)
 
-  # Fused multiply-add is not exact on these processors.
-  add_custom_command(
-    OUTPUT ${output}.bin
-    COMMAND
-      ${HPX_TENSIX_CXX_COMPILER} ${target_flags} -mabi=ilp32 -std=c++20 -O2
-      -fsplit-loops -funroll-loops -ffp-contract=off -ffreestanding
-      -fno-exceptions -fno-rtti -fno-tree-loop-distribute-patterns -Wall -Wextra
-      -nostdlib -Wl,--fatal-warnings -I${HPX_TENSIX_INCLUDE_DIR}
-      ${program_COMPILE_FLAGS} -T ${linker_script} ${sources} -o ${output}.elf
-    COMMAND ${HPX_TENSIX_OBJCOPY} -O binary ${output}.elf ${output}.bin
-    DEPENDS ${sources} ${depends} ${headers} ${linker_script}
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Building program for Tensix cores ${name}.bin"
-    VERBATIM
+  # What the program is made from, for its digest: a text that tells its kind
+  # and flags apart, and the files, whose contents count, not their paths. This
+  # file is among them, for the flags that every program is compiled with. The
+  # generated source of a program from HEADER isn't: it has the header's path,
+  # and is made of the header and the kernels, which are.
+  if(program_HEADER)
+    set(text "HEADER CALL ${program_CALL} FUNCTION ${program_FUNCTION}")
+  else()
+    set(text "SOURCES")
+  endif()
+  if(program_VECTOR_UNIT)
+    string(APPEND text " VECTOR_UNIT")
+  endif()
+  string(APPEND text " COMPILE_FLAGS ${program_COMPILE_FLAGS}")
+  list(JOIN text " " text)
+
+  set(inputs)
+  foreach(file ${sources} ${depends} ${headers} ${linker_script}
+               ${CMAKE_CURRENT_FUNCTION_LIST_FILE}
   )
+    get_filename_component(
+      file ${file} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    list(APPEND inputs ${file})
+  endforeach()
+  if(program_HEADER)
+    list(REMOVE_ITEM inputs ${output}_program.cpp)
+  endif()
+  list(JOIN inputs "\n" inputs_lines)
+  file(
+    GENERATE
+    OUTPUT ${output}.inputs
+    CONTENT "${text}\n${inputs_lines}\n"
+  )
+
+  # The program compiled elsewhere, if its digest is that of what it is made
+  # from here
+  if(image)
+    # <dir>/<file>.bin comes with <dir>/<file>.digest
+    get_filename_component(image_dir ${image} DIRECTORY)
+    get_filename_component(image_name ${image} NAME_WLE)
+    add_custom_command(
+      OUTPUT ${output}.bin
+      COMMAND ${CMAKE_COMMAND} -DINPUTS=${output}.inputs -DIMAGE=${image}
+              -DOUTPUT=${output}.bin -P ${HPX_TENSIX_IMAGE_SCRIPT}
+      DEPENDS ${image} ${image_dir}/${image_name}.digest ${output}.inputs
+              ${inputs} ${HPX_TENSIX_IMAGE_SCRIPT}
+      COMMENT "Taking program for Tensix cores ${name}.bin from ${image}"
+      VERBATIM
+    )
+  else()
+    # Fused multiply-add is not exact on these processors. The program and its
+    # digest go to the directory for the builds that take them, too. It depends
+    # on this file, which has the flags, and whose contents are in the digest.
+    set(programs ${CMAKE_BINARY_DIR}/tensix_programs)
+    add_custom_command(
+      OUTPUT ${output}.bin ${output}.digest
+      COMMAND
+        ${HPX_TENSIX_CXX_COMPILER} ${target_flags} -mabi=ilp32 -std=c++20 -O2
+        -fsplit-loops -funroll-loops -ffp-contract=off -ffreestanding
+        -fno-exceptions -fno-rtti -fno-tree-loop-distribute-patterns -Wall
+        -Wextra -nostdlib -Wl,--fatal-warnings -I${HPX_TENSIX_INCLUDE_DIR}
+        ${program_COMPILE_FLAGS} -T ${linker_script} ${sources} -o ${output}.elf
+      COMMAND ${HPX_TENSIX_OBJCOPY} -O binary ${output}.elf ${output}.bin
+      COMMAND ${CMAKE_COMMAND} -DINPUTS=${output}.inputs
+              -DOUTPUT=${output}.digest -P ${HPX_TENSIX_IMAGE_SCRIPT}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${programs}
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${output}.bin
+              ${output}.digest ${programs}
+      DEPENDS ${sources}
+              ${depends}
+              ${headers}
+              ${linker_script}
+              ${CMAKE_CURRENT_FUNCTION_LIST_FILE}
+              ${output}.inputs
+              ${HPX_TENSIX_IMAGE_SCRIPT}
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      COMMENT "Building program for Tensix cores ${name}.bin"
+      VERBATIM
+    )
+  endif()
 
   add_custom_target(${name} DEPENDS ${output}.bin)
 
