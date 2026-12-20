@@ -247,22 +247,46 @@ namespace hpx::tensix::experimental {
         0x7ffffffd};
 
     ///////////////////////////////////////////////////////////////////////////
-    // Function objects for the parallel algorithms. They are identified by the
-    // name of their type, without template arguments: those are the types of
-    // pointers, which differ between the two sides.
+    // Function objects for the parallel algorithms are identified by the name
+    // of their type, without template arguments: those are the types of
+    // pointers, which differ between the two sides. Function objects that are
+    // called once (see call_program) are identified with their template
+    // arguments: both sides compile them from the same header, and the
+    // arguments tell the instances of one template apart.
     namespace detail {
 
-        template <typename F>
+        template <typename F, bool WithArguments = false>
         constexpr std::uint32_t hash_type_name() noexcept
         {
             // "... [with F = name<arguments>; ...]" or "... [F = name]"
+            // (WithArguments is in the name as well, after F)
             char const* p = __PRETTY_FUNCTION__;
             while (!(p[0] == 'F' && p[1] == ' ' && p[2] == '=' && p[3] == ' '))
                 ++p;
 
+            // The name ends before its template arguments, or before what
+            // follows F. Template arguments may have ',' and ';' only inside
+            // nested '<' '>', so the depth tells the end.
             std::uint32_t hash = 2166136261u;    // FNV-1a
-            for (p += 4; *p != '<' && *p != ';' && *p != ']'; ++p)
+            int depth = 0;
+            for (p += 4; *p != '\0'; ++p)
+            {
+                if (*p == '<')
+                {
+                    if (!WithArguments)
+                        break;
+                    ++depth;
+                }
+                else if (*p == '>')
+                {
+                    --depth;
+                }
+                else if (depth == 0 && (*p == ';' || *p == ',' || *p == ']'))
+                {
+                    break;
+                }
                 hash = (hash ^ static_cast<unsigned char>(*p)) * 16777619u;
+            }
             return hash;
         }
 
@@ -273,14 +297,15 @@ namespace hpx::tensix::experimental {
         inline constexpr std::size_t max_function_size =
             (command::max_arguments - block_arguments) * 4;
 
-        template <typename F>
+        template <typename F, bool WithArguments = false>
         struct type_hash
         {
-            static constexpr std::uint32_t value = hash_type_name<F>();
+            static constexpr std::uint32_t value =
+                hash_type_name<F, WithArguments>();
         };
 
         // Has the size as well, to notice if the two sides don't agree.
-        template <typename F>
+        template <typename F, bool WithArguments = false>
         constexpr std::uint32_t function_operation() noexcept
         {
             static_assert(std::is_trivially_copyable_v<F> &&
@@ -290,7 +315,7 @@ namespace hpx::tensix::experimental {
                 "have members of 4 bytes, and at most 28 bytes");
             return 0x80000000 |
                 static_cast<std::uint32_t>(sizeof(F) / 4) << 24 |
-                (type_hash<F>::value & 0xffffff);
+                (type_hash<F, WithArguments>::value & 0xffffff);
         }
 
         // A function object can be followed by an update of a halo, with the same
@@ -319,7 +344,7 @@ namespace hpx::tensix::experimental {
         template <typename F>
         constexpr std::uint32_t call_operation() noexcept
         {
-            return function_operation<F>() | call_flag;
+            return function_operation<F, true>() | call_flag;
         }
 
         // The result of such a function object: void, or trivially copyable

@@ -71,7 +71,7 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
   add_hpx_tensix_program(
     test_call_kernels
     HEADER ../common/test_kernels.hpp
-    CALL sum_below scale_both
+    CALL sum_below scale_both times<2> times<3>
     TARGET tensix_kernels_test
   )
 

@@ -32,6 +32,14 @@
 #include "test_call_kernels.hpp"
 #endif
 
+// Instances of one template get different numbers, those of the parallel
+// algorithms' function objects don't: the template arguments are left out of
+// their names, as the pointers differ between the two sides
+static_assert(tensix::detail::call_operation<times<2>>() !=
+    tensix::detail::call_operation<times<3>>());
+static_assert(tensix::detail::function_operation<times<2>>() ==
+    tensix::detail::function_operation<times<3>>());
+
 namespace {
 
     // The program that was built into the test is the one in the file
@@ -76,6 +84,10 @@ namespace {
         HPX_TEST_EQ(on_tensix.sum, 7.0f);
         HPX_TEST_EQ(on_tensix.sum, on_cpus.sum);
         HPX_TEST_EQ(on_tensix.count, on_cpus.count);
+
+        // two instances of one template are two kernels
+        HPX_TEST_EQ(hpx::async(exec, times<2>{5}).get(), 10u);
+        HPX_TEST_EQ(hpx::async(exec, times<3>{5}).get(), 15u);
     }
 }    // namespace
 

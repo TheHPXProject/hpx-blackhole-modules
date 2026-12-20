@@ -60,6 +60,19 @@ struct scale_both
     }
 };
 
+// A template of a kernel: its instances are different kernels, told apart by
+// their template arguments
+template <std::uint32_t Factor>
+struct times
+{
+    std::uint32_t value;
+
+    std::uint32_t operator()() const
+    {
+        return value * Factor;
+    }
+};
+
 template <typename Pointer>
 struct set_index
 {
