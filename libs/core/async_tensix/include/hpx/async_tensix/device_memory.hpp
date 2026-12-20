@@ -85,6 +85,12 @@ namespace hpx::tensix::experimental {
     /// 2 MB windows of the L2CPU. Windows 216 to 223 can be used; nothing else
     /// on this node may use the same ones.
     ///
+    /// Only one card_memory of this node can use a Tensix core at a time,
+    /// also across processes: the constructor throws hpx::error::lock_error if
+    /// the core is in use. A core whose process has ended, however it ended,
+    /// is free again. Other nodes of the card aren't checked; they have to use
+    /// other cores.
+    ///
     /// The constructor throws unless this is an L2CPU of a Blackhole card and
     /// the Tensix core exists and has a clock: an access to a core without one
     /// is never answered, and can block the node until the card is reset.
@@ -98,6 +104,11 @@ namespace hpx::tensix::experimental {
         /// \param program  the file with the program, a plain memory image
         card_memory(unsigned x, unsigned y, unsigned window,
             std::string const& program);
+
+        /// The same with the program itself, for instance one that came with
+        /// a component from another locality
+        card_memory(unsigned x, unsigned y, unsigned window,
+            std::vector<std::uint32_t> program);
         ~card_memory() override;
 
         void write(std::uint32_t address, std::uint32_t const* from,
@@ -134,6 +145,10 @@ namespace hpx::tensix::experimental {
         /// \param program  the file with the program, a plain memory image
         ttsim_memory(std::string const& library, unsigned x, unsigned y,
             std::string const& program);
+
+        /// The same with the program itself, see card_memory
+        ttsim_memory(std::string const& library, unsigned x, unsigned y,
+            std::vector<std::uint32_t> program);
         ~ttsim_memory() override;
 
         void write(std::uint32_t address, std::uint32_t const* from,

@@ -1,0 +1,215 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Builds the images for building and testing with the Tensix cores, simulated,
+# see docker/tensix.Dockerfile, and pushes them to the packages of the
+# organization:
+#
+# ghcr.io/thehpxproject/hpx-tensix-build-env  Ubuntu 24.04, what HPX needs to
+#     build, sfpi and ttsim; the CI of this repository runs in it
+# ghcr.io/thehpxproject/hpx-tensix            that and HPX, built with the
+#     modules of this repository, installed in /opt/hpx; for the CI of
+#     applications that use the modules, like AccretiX
+#
+# Started by hand, with any refs of HPX and of this repository, or every night:
+# then it builds HPX's master with this repository's main, but only if one of
+# them has changed since the image with the tag latest was built (the image
+# records both in labels). Building HPX takes about an hour, so it isn't built
+# for every change. A pull request that changes the images builds and checks
+# them without pushing.
+#
+# Tags of hpx-tensix:
+# * <modules commit>-hpx-<HPX ref>: fixed, for pinning a build environment
+# * the input image_tag (default: latest): moves with every run
+# Tags of hpx-tensix-build-env: sfpi-<version>-ttsim-<version>, and latest
+
+name: Tensix images
+
+on:
+  workflow_dispatch:
+    inputs:
+      hpx_ref:
+        description: Branch, tag or commit of TheHPXProject/hpx to build
+        required: true
+        default: master
+      modules_ref:
+        description: Branch, tag or commit of this repository to build HPX with
+        required: true
+        default: main
+      image_tag:
+        description: Moving tag of hpx-tensix to update
+        required: true
+        default: latest
+  schedule:
+    # every night; skipped if neither HPX nor this repository has changed
+    - cron: '41 3 * * *'
+  pull_request:
+    paths:
+      - docker/**
+      - .github/workflows/tensix_image.yml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: tensix-image-${{ github.event_name }}-${{ inputs.image_tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  BUILD_ENV_IMAGE: ghcr.io/thehpxproject/hpx-tensix-build-env
+  HPX_IMAGE: ghcr.io/thehpxproject/hpx-tensix
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+    # the modules that HPX is built with: the build context of the image
+    - uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.modules_ref || github.sha }}
+
+    # A commit of HPX keys the layer cache: a branch name alone would let a
+    # rebuild reuse an HPX that the branch has moved away from.
+    - name: Resolve the refs and the tags
+      id: refs
+      shell: bash
+      env:
+        # a nightly run or a pull request has no inputs: their defaults
+        HPX_REF: ${{ inputs.hpx_ref || 'master' }}
+        IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+      run: |
+        set -euo pipefail
+        url=https://github.com/TheHPXProject/hpx.git
+        hpx_commit=$(git ls-remote "$url" "refs/heads/$HPX_REF" "refs/tags/$HPX_REF" \
+          | head -n 1 | cut -f 1)
+        if [ -z "$hpx_commit" ]; then
+          # not a branch or a tag: a commit
+          hpx_commit=$HPX_REF
+        fi
+        # a ref like fix/x isn't a valid part of a tag
+        hpx_tag=$(echo "$HPX_REF" | tr -c 'A-Za-z0-9_.\n-' '-')
+        modules_commit=$(git rev-parse HEAD)
+        sfpi=$(sed -n 's/^ARG SFPI_VERSION=//p' docker/tensix.Dockerfile)
+        ttsim=$(sed -n 's/^ARG TTSIM_VERSION=//p' docker/tensix.Dockerfile)
+        echo "hpx_commit=$hpx_commit" >> "$GITHUB_OUTPUT"
+        echo "modules_commit=$modules_commit" >> "$GITHUB_OUTPUT"
+        echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+        {
+          echo "env_tags<<EOF"
+          echo "$BUILD_ENV_IMAGE:sfpi-$sfpi-ttsim-$ttsim"
+          echo "$BUILD_ENV_IMAGE:latest"
+          echo "EOF"
+          echo "hpx_tags<<EOF"
+          echo "$HPX_IMAGE:${modules_commit:0:9}-hpx-$hpx_tag"
+          echo "$HPX_IMAGE:$IMAGE_TAG"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+        echo "HPX $HPX_REF: $hpx_commit, modules: $modules_commit"
+
+    - uses: docker/setup-buildx-action@v4
+
+    - uses: docker/login-action@v4
+      if: github.event_name != 'pull_request'
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+
+    # A nightly run builds only if HPX's master or this repository's main has
+    # changed since the image was built. An image without the labels (or no
+    # image) is built again.
+    - name: Check whether HPX or the modules have changed
+      id: check
+      if: github.event_name == 'schedule'
+      shell: bash
+      env:
+        IMAGE_TAG: ${{ steps.refs.outputs.image_tag }}
+        HPX_COMMIT: ${{ steps.refs.outputs.hpx_commit }}
+        MODULES_COMMIT: ${{ steps.refs.outputs.modules_commit }}
+      run: |
+        set -uo pipefail
+        labels=$(docker buildx imagetools inspect "$HPX_IMAGE:$IMAGE_TAG" \
+          --format '{{ json .Image.Config.Labels }}' 2> /dev/null || echo '{}')
+        built_hpx=$(echo "$labels" \
+          | jq -r '."io.github.thehpxproject.hpx.revision" // ""')
+        built_modules=$(echo "$labels" \
+          | jq -r '."org.opencontainers.image.revision" // ""')
+        echo "image: HPX ${built_hpx:-unknown}, modules ${built_modules:-unknown}"
+        echo "now:   HPX $HPX_COMMIT, modules $MODULES_COMMIT"
+        if [ "$built_hpx" = "$HPX_COMMIT" ] && [ "$built_modules" = "$MODULES_COMMIT" ]; then
+          echo "unchanged, nothing to build"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    # the build of HPX in Docker needs more space than a runner has free
+    - name: Free disk space
+      if: steps.check.outputs.skip != 'true'
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+          /opt/hostedtoolcache/CodeQL
+        df -h /
+
+    - name: Build the build environment
+      if: steps.check.outputs.skip != 'true'
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/tensix.Dockerfile
+        target: build-env
+        load: true
+        tags: ${{ steps.refs.outputs.env_tags }}
+        labels: |
+          org.opencontainers.image.source=https://github.com/${{ github.repository }}
+        cache-from: type=gha,scope=tensix-image-env
+        cache-to: type=gha,mode=max,scope=tensix-image-env
+
+    - name: Build HPX
+      if: steps.check.outputs.skip != 'true'
+      uses: docker/build-push-action@v7
+      with:
+        context: .
+        file: docker/tensix.Dockerfile
+        target: hpx
+        load: true
+        build-args: |
+          HPX_REF=${{ steps.refs.outputs.hpx_commit }}
+          BUILD_JOBS=4
+        tags: ${{ steps.refs.outputs.hpx_tags }}
+        labels: |
+          org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          org.opencontainers.image.revision=${{ steps.refs.outputs.modules_commit }}
+          io.github.thehpxproject.hpx.revision=${{ steps.refs.outputs.hpx_commit }}
+        cache-from: type=gha,scope=tensix-image-hpx
+        cache-to: type=gha,mode=max,scope=tensix-image-hpx
+
+    # Before anything is pushed: an application finds HPX, builds a program for
+    # the Tensix cores into itself, and runs its kernel in the simulator
+    - name: Check the image
+      if: steps.check.outputs.skip != 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ env.HPX_IMAGE }}:${{ steps.refs.outputs.image_tag }}
+      run: |
+        docker run --rm -v "$PWD/docker/tensix-check:/check:ro" "$IMAGE" \
+          bash -c 'cmake -S /check -B /tmp/check -G Ninja -DCMAKE_BUILD_TYPE=Release &&
+                   cmake --build /tmp/check &&
+                   /tmp/check/tensix_check "$TTSIM_ROOT/libttsim_bh.so"'
+
+    - name: Push the images
+      if: steps.check.outputs.skip != 'true' && github.event_name != 'pull_request'
+      shell: bash
+      env:
+        ENV_TAGS: ${{ steps.refs.outputs.env_tags }}
+        HPX_TAGS: ${{ steps.refs.outputs.hpx_tags }}
+      run: |
+        set -euo pipefail
+        for tag in $ENV_TAGS $HPX_TAGS; do
+          docker push "$tag"
+        done

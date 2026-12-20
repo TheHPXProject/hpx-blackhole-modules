@@ -309,7 +309,116 @@ namespace hpx::tensix::experimental {
         {
             std::uint32_t data[sizeof(F) / 4];
         };
+
+        // A function object that is called once, without arguments, and
+        // returns a result: the operation of a kernel that is written as a
+        // function object (see call_program). It has this bit, so that it can't
+        // be mistaken for a function object of an algorithm.
+        inline constexpr std::uint32_t call_flag = 1u << 28;
+
+        template <typename F>
+        constexpr std::uint32_t call_operation() noexcept
+        {
+            return function_operation<F>() | call_flag;
+        }
+
+        // The result of such a function object: void, or trivially copyable
+        // with 4, 8, 12 or 16 bytes
+        template <typename F>
+        using call_result_t = decltype(std::declval<F const&>()());
+
+        template <typename R>
+        constexpr bool is_call_result() noexcept
+        {
+            if constexpr (std::is_void_v<R>)
+                return true;
+            else
+                return std::is_trivially_copyable_v<R> && sizeof(R) % 4 == 0 &&
+                    sizeof(R) <= 4 * command::max_results;
+        }
+
+        template <typename F, typename = void>
+        struct is_call_object : std::false_type
+        {
+        };
+
+        template <typename F>
+        struct is_call_object<F, std::void_t<call_result_t<F>>>
+          : std::bool_constant<std::is_trivially_copyable_v<F> &&
+                sizeof(F) <= max_function_size && sizeof(F) % 4 == 0 &&
+                alignof(F) <= 4 && is_call_result<call_result_t<F>>()>
+        {
+        };
     }    // namespace detail
+
+    /// \brief Whether \a F can be a kernel written as a function object (see
+    ///        call_kernel): trivially copyable, with members of 4 bytes and at
+    ///        most 28 bytes, and a call operator without arguments that
+    ///        returns void or a trivially copyable result of 4, 8, 12 or 16
+    ///        bytes.
+    template <typename F>
+    struct is_call_kernel : detail::is_call_object<F>
+    {
+    };
+
+    template <typename F>
+    inline constexpr bool is_call_kernel_v = is_call_kernel<F>::value;
+
+    /// \brief A kernel written as a function object: the application's side.
+    ///
+    /// The members of the function object are its arguments, and the result
+    /// of its call operator is its result. It is compiled twice from the same
+    /// source, for the CPU of the application and for the Tensix cores, where
+    /// call_program runs it. Its operation is a hash of the name of its type
+    /// and its size, as for the function objects of the algorithms.
+    ///
+    /// tensix_executor uses this for any such function object; the
+    /// application doesn't need it itself.
+    template <typename F>
+    struct call_kernel
+    {
+        static_assert(detail::is_call_object<F>::value,
+            "a kernel written as a function object must be trivially "
+            "copyable, have members of 4 bytes and at most 28 bytes, and "
+            "return void or a trivially copyable result of 4, 8, 12 or 16 "
+            "bytes");
+
+        using result_type = detail::call_result_t<F>;
+
+        /// The number under which the program on the Tensix cores runs it.
+        /// The same for all function objects of type F, so it also tells the
+        /// kernels of an application apart.
+        static constexpr std::uint32_t operation = detail::call_operation<F>();
+
+        F function;
+
+        /// The command that runs this kernel: its operation, and the bytes of
+        /// the function object as its arguments
+        constexpr command make_command() const
+        {
+            auto const w =
+                __builtin_bit_cast(detail::function_words<F>, function);
+            command c{operation, {}, command_status::success, {}};
+            for (std::size_t i = 0; i != sizeof(F) / 4; ++i)
+                c.arguments[i] = w.data[i];
+            return c;
+        }
+
+        /// The result, from the words of the command
+        static constexpr result_type get_result(std::uint32_t const* words)
+        {
+            if constexpr (!std::is_void_v<result_type>)
+            {
+                struct result_words
+                {
+                    std::uint32_t data[sizeof(result_type) / 4];
+                } r{};
+                for (std::size_t i = 0; i != sizeof(result_type) / 4; ++i)
+                    r.data[i] = words[i];
+                return __builtin_bit_cast(result_type, r);
+            }
+        }
+    };
 
     /// \brief Calls a function object with an element instead of its index. This
     ///        is what runs on the Tensix cores for algorithms whose iterators

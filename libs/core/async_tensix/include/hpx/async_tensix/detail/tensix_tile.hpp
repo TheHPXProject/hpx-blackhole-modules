@@ -51,16 +51,24 @@ namespace hpx::tensix::experimental::detail {
             "there is no Tensix core at this position");
     }
 
+    // A program has to fit below the mailbox, which it uses to receive
+    // commands
+    inline void check_program(std::vector<std::uint32_t> const& words)
+    {
+        check(!words.empty() && words.size() * 4 <= mailbox_address,
+            "the program for the Tensix core is empty or too large");
+    }
+
     inline std::vector<std::uint32_t> read_program(std::string const& name)
     {
         std::ifstream in(name, std::ios::binary);
         std::vector<char> const bytes(std::istreambuf_iterator<char>(in), {});
-        check(!bytes.empty() && bytes.size() % 4 == 0 &&
-                bytes.size() <= mailbox_address,
+        check(!bytes.empty() && bytes.size() % 4 == 0,
             "can't read the program for the Tensix core");
 
         std::vector<std::uint32_t> words(bytes.size() / 4);
         std::memcpy(words.data(), bytes.data(), bytes.size());
+        check_program(words);
         return words;
     }
 

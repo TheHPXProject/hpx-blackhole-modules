@@ -11,7 +11,9 @@ endif()
 set(async_tensix_headers
     hpx/async_tensix/algorithms.hpp
     hpx/async_tensix/block_allocator.hpp
+    hpx/async_tensix/core_pool.hpp
     hpx/async_tensix/detail/block_layout.hpp
+    hpx/async_tensix/detail/core_lock.hpp
     hpx/async_tensix/detail/tensix_tile.hpp
     hpx/async_tensix/device_memory.hpp
     hpx/async_tensix/device_ptr.hpp
@@ -27,15 +29,16 @@ set(async_tensix_headers
     hpx/async_tensix/value_proxy.hpp
 )
 
-set(async_tensix_sources block_layout.cpp device_memory.cpp tensix_core.cpp
-                         ttsim_memory.cpp
+set(async_tensix_sources block_layout.cpp core_lock.cpp core_pool.cpp
+                         device_memory.cpp tensix_core.cpp ttsim_memory.cpp
 )
 
 include(HPX_AddModule)
 add_hpx_module(
   core async_tensix
   GLOBAL_HEADER_GEN ON
-  EXCLUDE_FROM_GLOBAL_HEADER "hpx/async_tensix/detail/tensix_tile.hpp"
+  EXCLUDE_FROM_GLOBAL_HEADER "hpx/async_tensix/detail/core_lock.hpp"
+                             "hpx/async_tensix/detail/tensix_tile.hpp"
   SOURCES ${async_tensix_sources}
   HEADERS ${async_tensix_headers}
   MODULE_DEPENDENCIES
