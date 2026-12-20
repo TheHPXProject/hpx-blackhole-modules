@@ -92,4 +92,66 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
       ARGS --on=ttsim --ttsim=${HPX_TENSIX_TTSIM_LIBRARY} --program=${program}
     )
   endif()
+
+  # The same program, compiled above, taken with IMAGE as a build on the nodes
+  # of a card takes the programs of a build on a host: the same test, built with
+  # test_call_kernels_image, compares it with the file and runs it
+  add_hpx_executable(
+    tensix_kernels_image_test INTERNAL_FLAGS
+    SOURCES tensix_kernels.cpp
+    EXCLUDE_FROM_ALL
+    HPX_PREFIX ${HPX_BUILD_PREFIX}
+    FOLDER "Tests/Unit/Modules/Core/AsyncTensix"
+  )
+  target_compile_definitions(
+    tensix_kernels_image_test PRIVATE HPX_TENSIX_TEST_IMAGE
+  )
+
+  add_hpx_tensix_program(
+    test_call_kernels_image
+    HEADER ../common/test_kernels.hpp
+    CALL sum_below scale_both
+    TARGET tensix_kernels_image_test IMAGE ${program}
+  )
+  add_dependencies(test_call_kernels_image test_call_kernels)
+
+  add_hpx_unit_test(
+    "modules.async_tensix" tensix_kernels_image
+    THREADS_PER_LOCALITY 4
+    ARGS --program=${program}
+  )
+
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    add_hpx_unit_test(
+      "modules.async_tensix" tensix_kernels_image_ttsim
+      EXECUTABLE tensix_kernels_image
+      PSEUDO_DEPS_NAME tensix_kernels_image
+      THREADS_PER_LOCALITY 4
+      ARGS --on=ttsim --ttsim=${HPX_TENSIX_TTSIM_LIBRARY} --program=${program}
+    )
+  endif()
+
+  # A program of other kernels (sum_below alone) can't take the image of
+  # test_call_kernels: the check that the build runs fails. Its target is not
+  # built; the test runs the check as the build would. (The phrase it looks for
+  # opens the message: CMake wraps the rest, depending on the paths.)
+  add_hpx_tensix_program(
+    test_call_kernels_other
+    HEADER ../common/test_kernels.hpp
+    CALL sum_below IMAGE ${program}
+  )
+
+  add_test(
+    NAME tests.unit.modules.async_tensix.tensix_kernels_other_image
+    COMMAND
+      ${CMAKE_COMMAND}
+      -DINPUTS=${CMAKE_CURRENT_BINARY_DIR}/test_call_kernels_other.inputs
+      -DIMAGE=${program}
+      -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/test_call_kernels_other.bin -P
+      ${HPX_TENSIX_IMAGE_SCRIPT}
+  )
+  set_tests_properties(
+    tests.unit.modules.async_tensix.tensix_kernels_other_image
+    PROPERTIES PASS_REGULAR_EXPRESSION "the digest differs"
+  )
 endif()

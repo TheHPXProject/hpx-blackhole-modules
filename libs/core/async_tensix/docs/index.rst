@@ -37,6 +37,15 @@ is there after ``find_package(HPX)``, if |hpx|_ was built with
 The options of ``add_hpx_tensix_program`` are:
 
 * ``SOURCES``: The source files of the program.
+* ``HEADER``: Instead of ``SOURCES``, a header with kernels written as function
+  objects, plain C++. The program serves them, and the application includes the
+  same header and runs them with ``tensix_executor`` on the Tensix cores or with
+  any other executor on the CPUs: they are compiled for both sides. ``CALL``
+  lists the function objects that are called once, ``FUNCTION`` those for the
+  parallel algorithms.
+* ``TARGET``: Builds the program into this target. The generated header
+  ``<name>.hpp`` declares the function ``<name>()``, which returns the program,
+  so that no file has to be found at run time.
 * ``DEPENDS``: Other files that the program is made of, like headers. It is
   compiled again if they change.
 * ``COMPILE_FLAGS``: Flags for the compiler, in addition to those of |hpx|_.
@@ -45,7 +54,30 @@ The options of ``add_hpx_tensix_program`` are:
   (``sfpi.h``). Such a program can't run on the processor that takes the commands
   of the application, only on the other ones of the core.
 
+* ``IMAGE``: The program compiled by another build, instead of compiling it
+  here (see below).
+
 Set ``SFPI_ROOT`` if Tenstorrent's compiler isn't in ``/opt/tenstorrent/sfpi``.
+
+Tenstorrent's compiler exists only for x86_64, so a build on the nodes of a card
+takes the programs from a build on a host. Each program comes with a digest of
+what it is made from: its sources or kernels, the headers of |hpx|_ it includes,
+and the flags. The host's build copies the programs and their digests into the
+directory ``tensix_programs`` of its binary directory. A build that sets
+``HPX_TENSIX_PROGRAM_DIR`` to that directory takes every program from there
+instead of compiling it, with the same calls of ``add_hpx_tensix_program``, and
+fails if a digest isn't that of what the program is made from in this build: an
+image of other kernels would run the wrong code. ``IMAGE <file>.bin`` does the
+same for one program; ``<file>.digest`` has to be next to it.
+
+.. code-block:: bash
+
+    # on the host, with Tenstorrent's compiler
+    cmake -S app -B build-host -DHPX_DIR=...
+    cmake --build build-host
+    # for the card's nodes, without it
+    cmake -S app -B build-card -DHPX_DIR=... \
+        -DHPX_TENSIX_PROGRAM_DIR=$PWD/build-host/tensix_programs
 
 Parallel algorithms
 ===================
