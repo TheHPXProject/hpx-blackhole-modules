@@ -255,6 +255,66 @@ namespace hpx::tensix::experimental {
     // arguments tell the instances of one template apart.
     namespace detail {
 
+        // The names of integer types differ between the two sides: on the
+        // Tensix core std::uint32_t is 'long unsigned int', on x86-64
+        // 'unsigned int'. In the template arguments of a kernel's type, an
+        // integer type is hashed as its signedness and size on the side that
+        // compiles it instead, for instance 'uint32', as HPX's
+        // qualified_name_of names it. Spelled as GCC and Clang write them, the
+        // longest first.
+        struct integer_spelling
+        {
+            char const* name;
+            std::size_t size;
+            bool is_signed;
+        };
+
+        inline constexpr integer_spelling integer_spellings[] = {
+            {"long long unsigned int", sizeof(unsigned long long), false},
+            {"unsigned long long", sizeof(unsigned long long), false},
+            {"long long int", sizeof(long long), true},
+            {"short unsigned int", sizeof(unsigned short), false},
+            {"long unsigned int", sizeof(unsigned long), false},
+            {"unsigned short", sizeof(unsigned short), false},
+            {"unsigned long", sizeof(unsigned long), false},
+            {"unsigned char", sizeof(unsigned char), false},
+            {"unsigned int", sizeof(unsigned int), false},
+            {"signed char", sizeof(signed char), true},
+            {"long long", sizeof(long long), true},
+            {"short int", sizeof(short), true},
+            {"long int", sizeof(long), true},
+            {"short", sizeof(short), true},
+            {"long", sizeof(long), true},
+            {"int", sizeof(int), true},
+        };
+
+        constexpr bool is_identifier_char(char const c) noexcept
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '_';
+        }
+
+        // The length of the integer type's name at p, 0 if there is none.
+        // The name has to be a whole word.
+        constexpr std::size_t match_integer(
+            char const* const p, integer_spelling const& spelling) noexcept
+        {
+            std::size_t n = 0;
+            for (; spelling.name[n] != '\0'; ++n)
+            {
+                if (p[n] != spelling.name[n])
+                    return 0;
+            }
+            return is_identifier_char(p[n]) ? 0 : n;
+        }
+
+        constexpr std::uint32_t hash_char(
+            std::uint32_t const hash, char const c) noexcept
+        {
+            return (hash ^ static_cast<unsigned char>(c)) *
+                16777619u;    // FNV-1a
+        }
+
         template <typename F, bool WithArguments = false>
         constexpr std::uint32_t hash_type_name() noexcept
         {
@@ -267,7 +327,7 @@ namespace hpx::tensix::experimental {
             // The name ends before its template arguments, or before what
             // follows F. Template arguments may have ',' and ';' only inside
             // nested '<' '>', so the depth tells the end.
-            std::uint32_t hash = 2166136261u;    // FNV-1a
+            std::uint32_t hash = 2166136261u;    // FNV-1a, see hash_char
             int depth = 0;
             for (p += 4; *p != '\0'; ++p)
             {
@@ -285,7 +345,40 @@ namespace hpx::tensix::experimental {
                 {
                     break;
                 }
-                hash = (hash ^ static_cast<unsigned char>(*p)) * 16777619u;
+                else if (depth > 0 && !is_identifier_char(p[-1]))
+                {
+                    // an integer type among the template arguments, see
+                    // integer_spellings
+                    bool found = false;
+                    for (auto const& spelling : integer_spellings)
+                    {
+                        std::size_t const n = match_integer(p, spelling);
+                        if (n == 0)
+                            continue;
+
+                        std::size_t const bits = spelling.size * 8;
+                        for (char const* t = spelling.is_signed ? "int" :
+                                                                  "uint";
+                            *t != '\0'; ++t)
+                        {
+                            hash = hash_char(hash, *t);
+                        }
+                        if (bits >= 100)
+                            hash = hash_char(
+                                hash, static_cast<char>('0' + bits / 100));
+                        if (bits >= 10)
+                            hash = hash_char(
+                                hash, static_cast<char>('0' + bits / 10 % 10));
+                        hash =
+                            hash_char(hash, static_cast<char>('0' + bits % 10));
+                        p += n - 1;
+                        found = true;
+                        break;
+                    }
+                    if (found)
+                        continue;
+                }
+                hash = hash_char(hash, *p);
             }
             return hash;
         }
