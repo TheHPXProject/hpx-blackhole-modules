@@ -45,9 +45,11 @@ with section("parse"):
             'kwargs': {
                 'SOURCES': '+',
                 'HEADER': 1,
+                'NAMESPACE': 1,
                 'CALL': '+',
                 'FUNCTION': '+',
                 'TARGET': 1,
+                'IMAGE': 1,
                 'DEPENDS': '+',
                 'LINKER_SCRIPT': 1,
                 'COMPILE_FLAGS': '+'

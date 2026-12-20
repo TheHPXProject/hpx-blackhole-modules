@@ -119,7 +119,8 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
     test_call_kernels_image
     HEADER ../common/test_kernels.hpp
     CALL ${test_call_kernels_list}
-    TARGET tensix_kernels_image_test IMAGE ${program}
+    TARGET tensix_kernels_image_test
+    IMAGE ${program}
   )
   add_dependencies(test_call_kernels_image test_call_kernels)
 
@@ -152,7 +153,8 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
 
   add_hpx_tensix_program(
     test_kernel_list_program
-    HEADER ../common/test_kernel_list.hpp NAMESPACE listed
+    HEADER ../common/test_kernel_list.hpp
+    NAMESPACE listed
     TARGET tensix_kernel_list_test
   )
 
@@ -182,7 +184,8 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
   add_hpx_tensix_program(
     test_call_kernels_other
     HEADER ../common/test_kernels.hpp
-    CALL sum_below IMAGE ${program}
+    CALL sum_below
+    IMAGE ${program}
   )
 
   add_test(
