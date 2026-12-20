@@ -258,10 +258,11 @@ namespace hpx::tensix::experimental {
         // The names of integer types differ between the two sides: on the
         // Tensix core std::uint32_t is 'long unsigned int', on x86-64
         // 'unsigned int'. In the template arguments of a kernel's type, an
-        // integer type is hashed as its signedness and size on the side that
-        // compiles it instead, for instance 'uint32', as HPX's
-        // qualified_name_of names it. Spelled as GCC and Clang write them, the
-        // longest first.
+        // integer type is hashed as the fixed width type of its signedness
+        // and size on the side that compiles it instead, for instance
+        // 'std::uint32_t', as HPX's qualified_name_of names it (a name in
+        // namespace std can't be the name of a user's type). Spelled as GCC
+        // and Clang write them, the longest first.
         struct integer_spelling
         {
             char const* name;
@@ -357,8 +358,8 @@ namespace hpx::tensix::experimental {
                             continue;
 
                         std::size_t const bits = spelling.size * 8;
-                        for (char const* t = spelling.is_signed ? "int" :
-                                                                  "uint";
+                        for (char const* t = spelling.is_signed ? "std::int" :
+                                                                  "std::uint";
                             *t != '\0'; ++t)
                         {
                             hash = hash_char(hash, *t);
@@ -371,6 +372,8 @@ namespace hpx::tensix::experimental {
                                 hash, static_cast<char>('0' + bits / 10 % 10));
                         hash =
                             hash_char(hash, static_cast<char>('0' + bits % 10));
+                        hash = hash_char(hash, '_');
+                        hash = hash_char(hash, 't');
                         p += n - 1;
                         found = true;
                         break;
