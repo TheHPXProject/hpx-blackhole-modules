@@ -14,6 +14,7 @@ set(async_tensix_headers
     hpx/async_tensix/core_pool.hpp
     hpx/async_tensix/detail/block_layout.hpp
     hpx/async_tensix/detail/core_lock.hpp
+    hpx/async_tensix/detail/kernel_lookup.hpp
     hpx/async_tensix/detail/tensix_tile.hpp
     hpx/async_tensix/device_memory.hpp
     hpx/async_tensix/device_ptr.hpp

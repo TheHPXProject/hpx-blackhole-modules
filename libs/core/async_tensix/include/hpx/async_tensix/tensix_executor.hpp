@@ -10,6 +10,7 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/core_pool.hpp>
+#include <hpx/async_tensix/detail/kernel_lookup.hpp>
 #include <hpx/async_tensix/get_targets.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/async_tensix/target.hpp>
@@ -59,6 +60,14 @@ namespace hpx::tensix::experimental {
                 "hpx::tensix::experimental::kernel and call_kernel), and the "
                 "algorithms hpx::for_each and hpx::for_each_n, not other "
                 "functions of the application");
+
+            // A namespace with a kernel list has a program made of it, so a
+            // function object that isn't in the list can't run: say so here
+            // instead of when the program refuses it on the Tensix core.
+            static_assert(is_kernel<F>::value || !has_kernel_list_v<F> ||
+                    in_kernel_list_v<F, kernel_list_of_t<F>>,
+                "this kernel isn't in the kernel list of its namespace (add "
+                "it to HPX_TENSIX_KERNELS(...))");
 
             static constexpr auto call(
                 F const& f, std::vector<target> const&) noexcept
@@ -310,6 +319,49 @@ namespace hpx::tensix::experimental {
         template <typename Kernel, typename... Ts>
         void post(Kernel const& k, Ts&&... ts) const
         {
+            // a lambda of a kernel list, see async_execute
+            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
+                post_kernel(detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            else
+                post_kernel(k, HPX_FORWARD(Ts, ts)...);
+        }
+
+        /// Run a kernel on the first core.
+        ///
+        /// For a lambda in the kernel list of its namespace (an entry
+        /// call<f, Args...> of HPX_TENSIX_KERNELS), the arguments are those
+        /// of the lambda: hpx::async(exec, app::twice, 5u).
+        ///
+        /// \returns a future for the result of the kernel
+        template <typename Kernel, typename... Ts>
+        auto async_execute(Kernel const& k, Ts&&... ts) const
+        {
+            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
+                return async_kernel(
+                    detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            else
+                return async_kernel(k, HPX_FORWARD(Ts, ts)...);
+        }
+
+        /// Run a kernel on the first core, and wait for it. Other HPX threads
+        /// run in the meantime. Cheaper than async_execute(...).get(), as it
+        /// needs no future. Lambdas as for async_execute.
+        ///
+        /// \returns the result of the kernel
+        template <typename Kernel, typename... Ts>
+        auto sync_execute(Kernel const& k, Ts&&... ts) const
+        {
+            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
+                return sync_kernel(
+                    detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            else
+                return sync_kernel(k, HPX_FORWARD(Ts, ts)...);
+        }
+
+    private:
+        template <typename Kernel, typename... Ts>
+        void post_kernel(Kernel const& k, Ts&&... ts) const
+        {
             auto const targets = this->targets();
             auto const kernel = detail::as_kernel(k, targets);
             core_of(targets.front())
@@ -317,11 +369,8 @@ namespace hpx::tensix::experimental {
                     [](std::exception_ptr const&, std::uint32_t const*) {}, 0});
         }
 
-        /// Run a kernel on the first core.
-        ///
-        /// \returns a future for the result of the kernel
         template <typename Kernel, typename... Ts>
-        auto async_execute(Kernel const& k, Ts&&... ts) const
+        auto async_kernel(Kernel const& k, Ts&&... ts) const
         {
             using kernel_type = std::decay_t<decltype(detail::as_kernel(
                 k, std::declval<std::vector<target> const&>()))>;
@@ -343,13 +392,8 @@ namespace hpx::tensix::experimental {
                 });
         }
 
-        /// Run a kernel on the first core, and wait for it. Other HPX threads
-        /// run in the meantime. Cheaper than async_execute(...).get(), as it
-        /// needs no future.
-        ///
-        /// \returns the result of the kernel
         template <typename Kernel, typename... Ts>
-        auto sync_execute(Kernel const& k, Ts&&... ts) const
+        auto sync_kernel(Kernel const& k, Ts&&... ts) const
         {
             auto const targets = this->targets();
             auto const kernel = detail::as_kernel(k, targets);
@@ -366,6 +410,7 @@ namespace hpx::tensix::experimental {
             return end.template get<std::decay_t<decltype(kernel)>>();
         }
 
+    public:
         /// Run a kernel once for each element of \a shape, like
         /// bulk_async_execute, and wait for all of them. Needs no futures.
         ///

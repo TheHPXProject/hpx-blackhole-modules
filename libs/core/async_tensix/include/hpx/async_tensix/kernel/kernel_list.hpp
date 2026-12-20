@@ -46,9 +46,9 @@ namespace hpx::tensix::experimental {
     /// An entry is one of
     /// - a kernel written as a function object (see call_kernel), called once,
     ///   with its members as the arguments,
-    /// - call<f, Args...>: a function object without state (for instance a
-    ///   lambda without captures) or a function, held by a variable at
-    ///   namespace scope, called once with arguments of the types Args,
+    /// - call<f, Args...>: a function object without state, for instance a
+    ///   lambda without captures, held by a variable at namespace scope,
+    ///   called once with arguments of the types Args,
     /// - algorithm<F>: a function object for the parallel algorithms, called
     ///   for each index, with the types of the Tensix core (block_ptr<T> or T*
     ///   for its pointers), see function_program.
@@ -142,10 +142,14 @@ namespace hpx::tensix::experimental {
     ///        sends for it: calls \a F once with the arguments.
     ///
     /// \a F is a variable at namespace scope that holds a function object
-    /// without state, such as a lambda without captures, or a function. It is
-    /// called by its type (a function object without state can be made
-    /// anywhere), so the program never needs the variable itself: it can't
-    /// have global data. Its name is part of the kernel's number, which is
+    /// without state, such as a lambda without captures. It is called by its
+    /// type (a function object without state can be made anywhere), so the
+    /// program never needs the variable itself: it can't have global data.
+    ///
+    /// Not a function: the application finds the list through the type of
+    /// what it calls, by argument dependent lookup, which for a function
+    /// looks only in the namespaces of its parameter and result types. Hold a
+    /// function in a lambda instead. Its name is part of the kernel's number, which is
     /// therefore the same for both sides. The arguments are trivially
     /// copyable types of 4 bytes, at most 7.
     ///
@@ -156,11 +160,10 @@ namespace hpx::tensix::experimental {
     {
         using function_type = std::remove_cvref_t<decltype(F)>;
 
-        static_assert(std::is_function_v<function_type> ||
-                (std::is_empty_v<function_type> &&
-                    std::is_default_constructible_v<function_type>),
-            "call needs a function, or a function object without state, "
-            "such as a lambda without captures");
+        static_assert(std::is_empty_v<function_type> &&
+                std::is_default_constructible_v<function_type>,
+            "call needs a function object without state, such as a lambda "
+            "without captures; hold a function in a lambda");
         static_assert(
             ((std::is_trivially_copyable_v<Args> && sizeof(Args) == 4) && ...),
             "the arguments of call are trivially copyable types of 4 bytes");
@@ -175,10 +178,7 @@ namespace hpx::tensix::experimental {
 
         constexpr decltype(auto) operator()() const
         {
-            if constexpr (std::is_function_v<function_type>)
-                return arguments.apply(F);
-            else
-                return arguments.apply(function_type{});
+            return arguments.apply(function_type{});
         }
     };
 
