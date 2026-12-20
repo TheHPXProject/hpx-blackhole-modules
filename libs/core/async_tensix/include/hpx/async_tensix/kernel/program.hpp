@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "kernel_list.hpp"
 #include "protocol.hpp"
 
 #include <cstddef>
@@ -473,6 +474,40 @@ namespace hpx::tensix::experimental {
                     c.results[i] = r.data[i];
             }
             return true;
+        }
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
+    /// \brief A handler for serve_commands that runs the kernels of a
+    ///        kernel_list: call_program for the kernels called once, and
+    ///        function_program for the entries algorithm<F>.
+    ///
+    /// add_hpx_tensix_program(... HEADER ... NAMESPACE app) makes a program of
+    /// list_program<app::tensix_kernels>, see HPX_TENSIX_KERNELS.
+    template <typename List>
+    struct list_program;
+
+    template <typename... Entries>
+    struct list_program<kernel_list<Entries...>>
+    {
+        template <typename Environment>
+        bool operator()(Environment const& env, command volatile& c) const
+        {
+            static_assert(detail::different_operations<Entries...>(),
+                "two kernels of the list have one number");
+            return (run<Entries>(env, c) || ...);
+        }
+
+    private:
+        // each entry with the handler of its kind, which finds out whether
+        // the command is for it
+        template <typename Entry, typename Environment>
+        static bool run(Environment const& env, command volatile& c)
+        {
+            if constexpr (detail::is_algorithm_v<Entry>)
+                return function_program<typename Entry::type>()(env, c);
+            else
+                return call_program<Entry>()(env, c);
         }
     };
 }    // namespace hpx::tensix::experimental

@@ -91,7 +91,8 @@ endforeach()
 
 # ~~~
 # add_hpx_tensix_program(<name>
-#     {SOURCES <files> | HEADER <file> [CALL <types>] [FUNCTION <types>]}
+#     {SOURCES <files> |
+#      HEADER <file> [NAMESPACE <namespace>] [CALL <types>] [FUNCTION <types>]}
 #     [TARGET <target>]
 #     [DEPENDS <files>]
 #     [LINKER_SCRIPT <file>]
@@ -112,6 +113,10 @@ endforeach()
 #                the application includes the same header and runs them with
 #                tensix_executor on the Tensix cores, or with any other
 #                executor on the CPUs. So they are compiled twice
+#   NAMESPACE    the namespace whose HPX_TENSIX_KERNELS(...) in the header
+#                lists the kernels, see kernel_list. tensix_executor finds the
+#                same list for the kernels it is given, so the application and
+#                the program can't disagree about them
 #   CALL         function objects called once, see call_kernel
 #   FUNCTION     function objects for the parallel algorithms, see
 #                function_program
@@ -139,18 +144,25 @@ endforeach()
 #
 # For instance:
 #
-#   add_hpx_tensix_program(app_kernels HEADER kernels.hpp CALL scale TARGET app)
+#   // kernels.hpp
+#   namespace app {
+#       struct scale { float value, factor; float operator()() const; };
+#       HPX_TENSIX_KERNELS(scale);
+#   }
+#
+#   add_hpx_tensix_program(app_kernels HEADER kernels.hpp NAMESPACE app
+#                          TARGET app)
 #
 #   // a source of app
 #   #include "kernels.hpp"
 #   #include "app_kernels.hpp"    // generated
 #
 #   tensix::tensix_executor exec(pool.acquire(app_kernels()));
-#   hpx::future<float> f = hpx::async(exec, scale{2.0f, 3.0f});
+#   hpx::future<float> f = hpx::async(exec, app::scale{2.0f, 3.0f});
 # ~~~
 function(add_hpx_tensix_program name)
   cmake_parse_arguments(
-    program "VECTOR_UNIT" "LINKER_SCRIPT;HEADER;TARGET;IMAGE"
+    program "VECTOR_UNIT" "LINKER_SCRIPT;HEADER;NAMESPACE;TARGET;IMAGE"
     "SOURCES;CALL;FUNCTION;DEPENDS;COMPILE_FLAGS" ${ARGN}
   )
 
@@ -162,19 +174,36 @@ function(add_hpx_tensix_program name)
 
   if(program_SOURCES
      AND (program_HEADER
+          OR program_NAMESPACE
           OR program_CALL
-          OR program_FUNCTION)
+          OR program_FUNCTION
+         )
   )
     hpx_error(
       "add_hpx_tensix_program(${name}): takes SOURCES or HEADER, not both"
     )
   endif()
 
-  if(NOT program_SOURCES AND (NOT program_HEADER OR (NOT program_CALL
-                                                     AND NOT program_FUNCTION))
+  if(NOT program_SOURCES
+     AND (NOT program_HEADER
+          OR (NOT program_NAMESPACE
+              AND NOT program_CALL
+              AND NOT program_FUNCTION)
+         )
   )
     hpx_error(
-      "add_hpx_tensix_program(${name}): needs SOURCES, or HEADER with CALL or FUNCTION"
+      "add_hpx_tensix_program(${name}): needs SOURCES, or HEADER with NAMESPACE, CALL or FUNCTION"
+    )
+  endif()
+
+  # a namespace as C++ writes it, for instance app or app::kernels; it ends up
+  # in the generated source of the program
+  if(program_NAMESPACE
+     AND NOT program_NAMESPACE MATCHES
+         "^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$"
+  )
+    hpx_error(
+      "add_hpx_tensix_program(${name}): NAMESPACE ${program_NAMESPACE} isn't the name of a namespace"
     )
   endif()
 
@@ -227,7 +256,16 @@ function(add_hpx_tensix_program name)
       header ${program_HEADER} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
     )
 
+    # the list of the namespace first: CALL and FUNCTION may name kernels that
+    # aren't in it, for instance while a header moves to HPX_TENSIX_KERNELS
     set(handlers)
+    if(program_NAMESPACE)
+      list(
+        APPEND handlers
+        "tensix::list_program<${program_NAMESPACE}::tensix_kernels>()(env, c)"
+      )
+    endif()
+
     if(program_CALL)
       list(JOIN program_CALL ", " types)
       list(APPEND handlers "tensix::call_program<${types}>()(env, c)")
@@ -293,7 +331,11 @@ int main()
   # generated source of a program from HEADER isn't: it has the header's path,
   # and is made of the header and the kernels, which are.
   if(program_HEADER)
-    set(text "HEADER CALL ${program_CALL} FUNCTION ${program_FUNCTION}")
+    set(text "HEADER")
+    if(program_NAMESPACE)
+      string(APPEND text " NAMESPACE ${program_NAMESPACE}")
+    endif()
+    string(APPEND text " CALL ${program_CALL} FUNCTION ${program_FUNCTION}")
   else()
     set(text "SOURCES")
   endif()
