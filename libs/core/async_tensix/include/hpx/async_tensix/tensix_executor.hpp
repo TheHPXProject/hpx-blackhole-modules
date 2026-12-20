@@ -12,6 +12,7 @@
 #include <hpx/async_tensix/core_pool.hpp>
 #include <hpx/async_tensix/detail/kernel_lookup.hpp>
 #include <hpx/async_tensix/get_targets.hpp>
+#include <hpx/async_tensix/kernel/bind_kernel.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/async_tensix/target.hpp>
 #include <hpx/async_tensix/tensix_core.hpp>
@@ -320,8 +321,8 @@ namespace hpx::tensix::experimental {
         void post(Kernel const& k, Ts&&... ts) const
         {
             // a lambda of a kernel list, see async_execute
-            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
-                post_kernel(detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            if constexpr (is_listed_call_v<Kernel, Ts...>)
+                post_kernel(bind_kernel(k, HPX_FORWARD(Ts, ts)...));
             else
                 post_kernel(k, HPX_FORWARD(Ts, ts)...);
         }
@@ -336,9 +337,8 @@ namespace hpx::tensix::experimental {
         template <typename Kernel, typename... Ts>
         auto async_execute(Kernel const& k, Ts&&... ts) const
         {
-            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
-                return async_kernel(
-                    detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            if constexpr (is_listed_call_v<Kernel, Ts...>)
+                return async_kernel(bind_kernel(k, HPX_FORWARD(Ts, ts)...));
             else
                 return async_kernel(k, HPX_FORWARD(Ts, ts)...);
         }
@@ -351,9 +351,8 @@ namespace hpx::tensix::experimental {
         template <typename Kernel, typename... Ts>
         auto sync_execute(Kernel const& k, Ts&&... ts) const
         {
-            if constexpr (detail::is_listed_call_v<Kernel, Ts...>)
-                return sync_kernel(
-                    detail::bind_call(k, HPX_FORWARD(Ts, ts)...));
+            if constexpr (is_listed_call_v<Kernel, Ts...>)
+                return sync_kernel(bind_kernel(k, HPX_FORWARD(Ts, ts)...));
             else
                 return sync_kernel(k, HPX_FORWARD(Ts, ts)...);
         }

@@ -9,7 +9,8 @@
 /// How tensix_executor finds what it is given in the kernel list of the
 /// kernel's namespace (see kernel_list and HPX_TENSIX_KERNELS): whether a
 /// function object is in it, and which entry call<f, Args...> a lambda is
-/// called through, for hpx::async(exec, app::twice, 5u).
+/// called through, for hpx::async(exec, app::twice, 5u). bind_kernel
+/// (kernel/bind_kernel.hpp) makes the call kernel from it.
 
 #pragma once
 
@@ -138,24 +139,4 @@ namespace hpx::tensix::experimental::detail {
     template <typename F, typename... Ts>
     inline constexpr bool is_listed_call_v =
         find_call_entry<F, kernel_list_of_t<F>, Ts...>::for_function;
-
-    // The kernel for hpx::async(exec, f, ts...): the entry call<f, Args...>
-    // of the list, with the arguments
-    template <typename F, typename... Ts>
-    constexpr auto bind_call(F const&, Ts&&... ts)
-    {
-        using lookup = find_call_entry<F, kernel_list_of_t<F>, Ts...>;
-
-        static_assert(lookup::convertible_count != 0,
-            "the kernel list of this lambda (HPX_TENSIX_KERNELS) has no entry "
-            "call<f, Args...> for it whose argument types the arguments "
-            "convert to");
-        static_assert(
-            lookup::exact_count != 0 || lookup::convertible_count <= 1,
-            "the arguments convert to the argument types of more than one "
-            "entry call<f, Args...> of the kernel list for this lambda: pass "
-            "arguments of the types of one of them");
-
-        return lookup::type::make(HPX_FORWARD(Ts, ts)...);
-    }
 }    // namespace hpx::tensix::experimental::detail

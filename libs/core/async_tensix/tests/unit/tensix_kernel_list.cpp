@@ -53,10 +53,13 @@ static_assert(
     !detail::in_kernel_list_v<listed::not_listed, listed::tensix_kernels>);
 
 // lambdas are called through their entries: the one with the argument types,
-// else the only one the arguments convert to
+// else the only one the arguments convert to (tensix::bind_kernel)
 template <typename F, typename... Ts>
-using entry_t = decltype(detail::bind_call(
+using entry_t = decltype(tensix::bind_kernel(
     std::declval<function_type<F> const&>(), std::declval<Ts>()...));
+
+static_assert(tensix::is_listed_call_v<decltype(listed::twice), std::uint32_t>);
+static_assert(!tensix::is_listed_call_v<listed::sum_below>);
 
 static_assert(std::is_same_v<entry_t<decltype(listed::twice), std::uint32_t>,
     listed::tensix::call<listed::twice, std::uint32_t>>);
@@ -67,7 +70,25 @@ static_assert(std::is_same_v<entry_t<decltype(listed::doubled), float>,
 static_assert(std::is_same_v<entry_t<decltype(listed::doubled), std::uint32_t>,
     listed::tensix::call<listed::doubled, std::uint32_t>>);
 
+// a call kernel given without arguments is returned as it is, so that a lambda
+// with its arguments and a kernel object can be handled the same way
+static_assert(std::is_same_v<entry_t<listed::sum_below>, listed::sum_below>);
+
+// ... but a lambda of the list without arguments is called through its entry
+static_assert(std::is_same_v<entry_t<decltype(listed::seven)>,
+    listed::tensix::call<listed::seven>>);
+
 namespace {
+
+    // The kernel that bind_kernel makes runs on the CPUs as well, with the
+    // result of the lambda
+    void test_bind_kernel()
+    {
+        HPX_TEST_EQ(tensix::bind_kernel(listed::twice, 21u)(), 42u);
+        HPX_TEST_EQ(tensix::bind_kernel(listed::doubled, 1.25f)(), 2.5f);
+        HPX_TEST_EQ(tensix::bind_kernel(listed::sum_below{10})(), 45u);
+        HPX_TEST_EQ(tensix::bind_kernel(listed::seven)(), 7u);
+    }
 
     // The program that was built into the test is the one in the file
     void test_embedded(std::string const& file)
@@ -126,11 +147,17 @@ namespace {
 
         // without a future
         HPX_TEST_EQ(exec.sync_execute(listed::twice, 8u), 16u);
+
+        // the kernel object of a lambda with its arguments
+        HPX_TEST_EQ(
+            hpx::async(exec, tensix::bind_kernel(listed::doubled, 3u)).get(),
+            6u);
     }
 }    // namespace
 
 int hpx_main(hpx::program_options::variables_map& vm)
 {
+    test_bind_kernel();
     test_embedded(vm["program"].as<std::string>());
     if (vm["on"].as<std::string>() != "thread")
         test_run(vm);
