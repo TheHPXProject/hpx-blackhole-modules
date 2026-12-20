@@ -73,6 +73,20 @@ struct times
     }
 };
 
+// A template of a kernel with a type as its argument: an integer type has
+// another name on each side (std::uint32_t is 'unsigned int' on x86-64, 'long
+// unsigned int' on the Tensix core), the kernel has to have one number
+template <typename T>
+struct plus_one
+{
+    T value;
+
+    T operator()() const
+    {
+        return value + 1;
+    }
+};
+
 template <typename Pointer>
 struct set_index
 {

@@ -72,7 +72,9 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
   # program as its image and must list the same kernels, or the digests differ
   # and the build refuses the image; in real use both builds run the same
   # add_hpx_tensix_program call, here one build plays both
-  set(test_call_kernels_list sum_below scale_both times<2> times<3>)
+  set(test_call_kernels_list sum_below scale_both times<2> times<3>
+                             plus_one<std::uint32_t>
+  )
 
   add_hpx_tensix_program(
     test_call_kernels

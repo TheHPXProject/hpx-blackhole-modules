@@ -40,6 +40,27 @@ static_assert(tensix::detail::call_operation<times<2>>() !=
 static_assert(tensix::detail::function_operation<times<2>>() ==
     tensix::detail::function_operation<times<3>>());
 
+// integer types among the template arguments count by their size: long and
+// long long are both uint64 where they have the same size. A kernel whose size
+// doesn't depend on its template argument, as plus_one<unsigned long> isn't
+// one (its member has 8 bytes on x86-64)
+template <typename T>
+struct tagged
+{
+    std::uint32_t value;
+
+    std::uint32_t operator()() const
+    {
+        return value;
+    }
+};
+
+static_assert(sizeof(unsigned long) != sizeof(unsigned long long) ||
+    tensix::detail::call_operation<tagged<unsigned long>>() ==
+        tensix::detail::call_operation<tagged<unsigned long long>>());
+static_assert(tensix::detail::call_operation<tagged<std::uint32_t>>() !=
+    tensix::detail::call_operation<tagged<std::int32_t>>());
+
 namespace {
 
     // The program that was built into the test is the one in the file
@@ -88,6 +109,9 @@ namespace {
         // two instances of one template are two kernels
         HPX_TEST_EQ(hpx::async(exec, times<2>{5}).get(), 10u);
         HPX_TEST_EQ(hpx::async(exec, times<3>{5}).get(), 15u);
+
+        // an integer type as the template argument, see plus_one
+        HPX_TEST_EQ(hpx::async(exec, plus_one<std::uint32_t>{41}).get(), 42u);
     }
 }    // namespace
 
