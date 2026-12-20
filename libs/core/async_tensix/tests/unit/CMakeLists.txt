@@ -68,10 +68,16 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
     FOLDER "Tests/Unit/Modules/Core/AsyncTensix"
   )
 
+  # The kernels of test_call_kernels. test_call_kernels_image below takes that
+  # program as its image and must list the same kernels, or the digests differ
+  # and the build refuses the image; in real use both builds run the same
+  # add_hpx_tensix_program call, here one build plays both
+  set(test_call_kernels_list sum_below scale_both times<2> times<3>)
+
   add_hpx_tensix_program(
     test_call_kernels
     HEADER ../common/test_kernels.hpp
-    CALL sum_below scale_both times<2> times<3>
+    CALL ${test_call_kernels_list}
     TARGET tensix_kernels_test
   )
 
@@ -110,7 +116,7 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
   add_hpx_tensix_program(
     test_call_kernels_image
     HEADER ../common/test_kernels.hpp
-    CALL sum_below scale_both times<2> times<3>
+    CALL ${test_call_kernels_list}
     TARGET tensix_kernels_image_test IMAGE ${program}
   )
   add_dependencies(test_call_kernels_image test_call_kernels)
