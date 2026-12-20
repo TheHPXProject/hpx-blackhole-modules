@@ -139,6 +139,42 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
     )
   endif()
 
+  # Kernels with a kernel list: the program of HPX_TENSIX_KERNELS in namespace
+  # listed, built into the test, which calls them as tensix_executor finds them
+  # in the same list
+  add_hpx_executable(
+    tensix_kernel_list_test INTERNAL_FLAGS
+    SOURCES tensix_kernel_list.cpp
+    EXCLUDE_FROM_ALL
+    HPX_PREFIX ${HPX_BUILD_PREFIX}
+    FOLDER "Tests/Unit/Modules/Core/AsyncTensix"
+  )
+
+  add_hpx_tensix_program(
+    test_kernel_list_program
+    HEADER ../common/test_kernel_list.hpp NAMESPACE listed
+    TARGET tensix_kernel_list_test
+  )
+
+  set(list_program ${CMAKE_CURRENT_BINARY_DIR}/test_kernel_list_program.bin)
+
+  add_hpx_unit_test(
+    "modules.async_tensix" tensix_kernel_list
+    THREADS_PER_LOCALITY 4
+    ARGS --program=${list_program}
+  )
+
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    add_hpx_unit_test(
+      "modules.async_tensix" tensix_kernel_list_ttsim
+      EXECUTABLE tensix_kernel_list
+      PSEUDO_DEPS_NAME tensix_kernel_list
+      THREADS_PER_LOCALITY 4
+      ARGS --on=ttsim --ttsim=${HPX_TENSIX_TTSIM_LIBRARY}
+           --program=${list_program}
+    )
+  endif()
+
   # A program of other kernels (sum_below alone) can't take the image of
   # test_call_kernels: the check that the build runs fails. Its target is not
   # built; the test runs the check as the build would. (The phrase it looks for
@@ -163,3 +199,25 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
     PROPERTIES PASS_REGULAR_EXPRESSION "the digest differs"
   )
 endif()
+
+# Kernels that tensix_executor refuses when it looks them up in their kernel
+# list: these must not compile, with the message of the static_assert that says
+# why (the test fails if they don't compile, or fail for another reason)
+set(compile_fail_tests fail_kernel_not_listed fail_call_ambiguous)
+set(fail_kernel_not_listed_MESSAGE "isn't in the kernel list of its namespace")
+set(fail_call_ambiguous_MESSAGE
+    "convert to the argument types of more than one"
+)
+
+foreach(test ${compile_fail_tests})
+  add_hpx_unit_compile_test(
+    "modules.async_tensix" ${test}
+    SOURCES ${test}.cpp
+    FOLDER "Tests/Unit/Modules/Core/AsyncTensix/CompileOnly"
+  )
+
+  set_tests_properties(
+    tests.unit.modules.async_tensix.${test} PROPERTIES PASS_REGULAR_EXPRESSION
+                                                       "${${test}_MESSAGE}"
+  )
+endforeach()
