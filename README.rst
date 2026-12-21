@@ -48,6 +48,13 @@ Programs for the Tensix cores need Tenstorrent's compiler `sfpi
 ``/opt/tenstorrent/sfpi``. The CI uses version 8.6.0, the one of tt-metal
 v0.85.0-rc1.
 
+Programs for the compute processors of these cores (``COMPUTE_HEADER`` of
+``add_hpx_tensix_program``) also need headers of tt-metal, from the CMake package
+``tt_metal_llk`` of `our fork <https://github.com/TheHPXProject/tt-metal>`_
+(``tt_metal/llk_headers``), and the version of sfpi that they are made for. Set
+``tt_metal_llk_ROOT`` to the directory where it is installed. Without it, the
+tests of these programs are left out.
+
 Testing without a card
 ======================
 

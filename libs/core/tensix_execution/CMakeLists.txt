@@ -12,6 +12,7 @@ endif()
 # for tests on the CPU): it includes no header of HPX, and the global header of
 # the module leaves it out
 set(tensix_execution_headers
+    hpx/tensix_execution/compute_program.hpp
     hpx/tensix_execution/datapar/detail/device.hpp
     hpx/tensix_execution/datapar/detail/dst_slots.hpp
     hpx/tensix_execution/datapar/detail/host.hpp
@@ -22,8 +23,9 @@ include(HPX_AddModule)
 add_hpx_module(
   core tensix_execution
   GLOBAL_HEADER_GEN ON
-  EXCLUDE_FROM_GLOBAL_HEADER "hpx/tensix_execution/datapar/simd.hpp"
+  EXCLUDE_FROM_GLOBAL_HEADER "hpx/tensix_execution/compute_program.hpp"
+                             "hpx/tensix_execution/datapar/simd.hpp"
   HEADERS ${tensix_execution_headers}
-  MODULE_DEPENDENCIES hpx_config
+  MODULE_DEPENDENCIES hpx_async_tensix hpx_config
   CMAKE_SUBDIRS tests
 )

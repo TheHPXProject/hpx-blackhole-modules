@@ -110,6 +110,10 @@ namespace hpx::tensix::experimental {
             std::uint32_t address, std::uint32_t const* from, std::size_t n);
         void read(std::uint32_t address, std::uint32_t* to, std::size_t n);
 
+        /// The end of the memory for the application, see
+        /// device_memory::data_end.
+        std::uint32_t data_end() const noexcept;
+
         /// Where the other cores find this one, see halo_copies.
         std::uint32_t position() const noexcept;
 

@@ -35,8 +35,9 @@
 #include <cstdint>
 #include <type_traits>
 
-// only for the Tensix core
-#if defined(__riscv) && __riscv_xlen == 32
+// only for the Tensix core, and there not for the compute processors: their
+// programs start in another way, see hpx/tensix_execution/compute_program.hpp
+#if defined(__riscv) && __riscv_xlen == 32 && !defined(COMPILE_FOR_TRISC)
 
 // The processor starts at address 0, and the code jumps over the range that
 // belongs to the firmware (see firmware_begin). The stack is in the local

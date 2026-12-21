@@ -89,6 +89,11 @@ namespace hpx::tensix::experimental {
 
     device_memory::~device_memory() = default;
 
+    std::uint32_t device_memory::data_end() const noexcept
+    {
+        return l1_size;
+    }
+
     ///////////////////////////////////////////////////////////////////////////
     namespace {
 
@@ -321,6 +326,11 @@ namespace hpx::tensix::experimental {
     void card_memory::stop()
     {
         detail::hold_processors(*data_);
+    }
+
+    std::uint32_t card_memory::data_end() const noexcept
+    {
+        return detail::get_data_end(data_->program);
     }
 
     std::uint32_t card_memory::position() const noexcept

@@ -170,8 +170,22 @@ namespace hpx::tensix::experimental {
         std::uint32_t core_memory::allocate(
             std::vector<target> const& targets, std::size_t const bytes)
         {
+            // where the memory of all targets ends: some may have programs for
+            // the compute processors, others not
+            std::uint32_t end = l1_size;
+            for (target const& t : targets)
+            {
+                end =
+                    (std::min) (end, t.native_handle().get_device().data_end());
+            }
+            // begin may be behind it, after a range that only another target has
+            auto const fits = [end](std::uint32_t const begin,
+                                  std::uint32_t const size) {
+                return begin <= end && size <= end - begin;
+            };
+
             std::unique_lock<hpx::spinlock> l(allocation_mtx);
-            if (bytes <= l1_size)
+            if (bytes <= end)
             {
                 // the caches of the processors have lines of 16 bytes
                 auto const size =
@@ -180,7 +194,7 @@ namespace hpx::tensix::experimental {
                         std::uint32_t(16));
 
                 std::uint32_t begin = data_address;
-                for (bool moved = true; moved && size <= l1_size - begin;)
+                for (bool moved = true; moved && fits(begin, size);)
                 {
                     moved = false;
                     for (target const& t : targets)
@@ -196,7 +210,7 @@ namespace hpx::tensix::experimental {
                         }
                     }
                 }
-                if (size <= l1_size - begin)
+                if (fits(begin, size))
                 {
                     for (target const& t : targets)
                     {
@@ -429,6 +443,11 @@ namespace hpx::tensix::experimental {
         std::uint32_t const address, std::uint32_t* to, std::size_t const n)
     {
         memory_->read(address, to, n);
+    }
+
+    std::uint32_t tensix_core::data_end() const noexcept
+    {
+        return memory_->data_end();
     }
 
     std::uint32_t tensix_core::position() const noexcept
