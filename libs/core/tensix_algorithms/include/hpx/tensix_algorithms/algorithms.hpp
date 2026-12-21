@@ -14,7 +14,9 @@
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/detail/block_layout.hpp>
 #include <hpx/async_tensix/device_ptr.hpp>
+#include <hpx/async_tensix/kernel/kernel_list.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
+#include <hpx/async_tensix/kernel/zip_ptr.hpp>
 #include <hpx/async_tensix/target.hpp>
 #include <hpx/async_tensix/tensix_executor.hpp>
 #include <hpx/modules/algorithms.hpp>
@@ -22,6 +24,7 @@
 #include <hpx/modules/datastructures.hpp>
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/functional.hpp>
+#include <hpx/modules/iterator_support.hpp>
 #include <hpx/modules/thread_support.hpp>
 #include <hpx/tensix_algorithms/block_allocator.hpp>
 #include <hpx/tensix_algorithms/target_ptr.hpp>
@@ -79,6 +82,21 @@ namespace hpx::tensix::experimental { namespace detail {
     {
     };
 
+    // Whether an iterator is a zip_iterator whose iterators are all those of
+    // vectors with block_allocator
+    HPX_CXX_CORE_EXPORT template <typename Iterator>
+    inline constexpr bool is_target_zip_iterator_v = false;
+
+    template <typename... Iterators>
+    inline constexpr bool
+        is_target_zip_iterator_v<hpx::util::zip_iterator<Iterators...>> =
+            (is_target_iterator_v<Iterators> && ...);
+
+    template <typename... Iterators>
+    inline constexpr bool is_target_zip_iterator_v<
+        hpx::util::zip_iterator<hpx::tuple<Iterators...>>> =
+        (is_target_iterator_v<Iterators> && ...);
+
     // The kernel that runs a function object for one chunk of hpx::for_each or
     // hpx::for_each_n
     HPX_CXX_CORE_EXPORT template <typename F>
@@ -98,21 +116,36 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             command c = make_loop_command(chunk);
             if (halo != nullptr)
-                add_halo_update(c, hpx::get<1>(chunk), hpx::get<2>(chunk));
+            {
+                add_halo_update(c, first_index(hpx::get<0>(chunk)),
+                    hpx::get<1>(chunk), hpx::get<2>(chunk));
+            }
             return c;
         }
         static void get_result(std::uint32_t const*) {}
 
     private:
+        // the index of the element of an iterator, in its vector
+        template <typename Iterator>
+        static std::uint64_t first_index(Iterator const& it)
+        {
+            if constexpr (is_target_iterator_v<Iterator>)
+                return detail::get_target_ptr(it).index();
+            else if constexpr (is_target_zip_iterator_v<Iterator>)
+                return first_index(hpx::get<0>(it.get_iterator_tuple()));
+            else
+                return static_cast<std::uint64_t>(*it);
+        }
+
         // \param before  the number of elements in the chunks before this one
-        void add_halo_update(
-            command& c, std::size_t const count, std::size_t const before) const
+        void add_halo_update(command& c, std::uint64_t const first,
+            std::size_t const count, std::size_t const before) const
         {
             // The chunks have to be the blocks of the vector: a core without a
             // chunk would not copy its elements.
             std::size_t const block = before / halo->block_size();
             if (before != block * halo->block_size() ||
-                count != halo->size_of(block) || c.arguments[0] != before)
+                count != halo->size_of(block) || first != before)
             {
                 HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
                     "tensix::update_halo_after",
@@ -145,12 +178,22 @@ namespace hpx::tensix::experimental { namespace detail {
                 return make_element_command(
                     detail::get_target_ptr(hpx::get<0>(chunk)), count, before);
             }
+            else if constexpr (is_target_zip_iterator_v<Iterator>)
+            {
+                return hpx::invoke_fused(
+                    [&](auto const&... its) {
+                        return make_zip_command(
+                            count, before, detail::get_target_ptr(its)...);
+                    },
+                    hpx::get<0>(chunk).get_iterator_tuple());
+            }
             else
             {
                 static_assert(std::is_integral_v<
                                   std::decay_t<decltype(*hpx::get<0>(chunk))>>,
                     "algorithms on Tensix cores need the iterators of a "
-                    "hpx::compute::vector with block_allocator, or iterators "
+                    "hpx::compute::vector with block_allocator, a "
+                    "hpx::util::zip_iterator over such iterators, or iterators "
                     "over integers, like hpx::util::counting_iterator");
 
                 // Each core can only reach its own part of the vectors.
@@ -167,9 +210,64 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_element_command(target_ptr<T> const& p,
             std::size_t const count, std::size_t const before) const
         {
+            std::size_t const block = get_block(p, count, before);
+            auto const* const layout = p.layout();
+            return make_command(
+                for_each_element<F, device_ptr<T>>{
+                    device_ptr<T>(layout->address()), function},
+                p.index(), count, block * layout->block_size());
+        }
+
+        // The first iterator decides which block the chunk is. The others may
+        // start at other elements, also at those in the halo of that block, so
+        // each has the address of its own first element, and the indices start
+        // at 0.
+        template <typename T, typename... Ts>
+        command make_zip_command(std::size_t const count,
+            std::size_t const before, target_ptr<T> const& p,
+            target_ptr<Ts> const&... ps) const
+        {
+            std::size_t const block = get_block(p, count, before);
+            auto const pointers =
+                detail::pack_arguments(get_block_ptr(p, block, count),
+                    get_block_ptr(ps, block, count)...);
+            using pointer = zip_ptr<device_ptr<T>, device_ptr<Ts>...>;
+            return make_command(
+                for_each_element<F, pointer>{pointer{pointers}, function}, 0,
+                count, 0);
+        }
+
+        // the address of an element in this block, or in its halo
+        template <typename T>
+        device_ptr<T> get_block_ptr(target_ptr<T> const& p,
+            std::size_t const block, std::size_t const count) const
+        {
+            auto const* const layout = p.layout();
+            auto const first = static_cast<std::ptrdiff_t>(p.index()) -
+                static_cast<std::ptrdiff_t>(block * layout->block_size());
+            auto const halo = static_cast<std::ptrdiff_t>(layout->halo());
+            if (block >= layout->blocks() || first < -halo ||
+                first + static_cast<std::ptrdiff_t>(count) >
+                    static_cast<std::ptrdiff_t>(layout->size_of(block)) + halo)
+            {
+                HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                    "tensix_executor",
+                    "an iterator of the zip_iterator leaves the elements that "
+                    "the Tensix core has, see the parameter halo of "
+                    "block_allocator");
+            }
+            check_target(*layout, block);
+            return device_ptr<T>(layout->address()) + first;
+        }
+
+        // the block of the vector that this chunk is, or is a part of
+        template <typename T>
+        std::size_t get_block(target_ptr<T> const& p, std::size_t const count,
+            std::size_t const before) const
+        {
             // The chunk has to be in the block of the core that runs it. If a
             // chunk of several starts with a block, all the others do.
-            auto const* layout = p.layout();
+            auto const* const layout = p.layout();
             std::size_t const first = p.index();
             std::size_t const size = layout->block_size();
             std::size_t const block = first / size;
@@ -179,7 +277,14 @@ namespace hpx::tensix::experimental { namespace detail {
             {
                 throw_not_all();
             }
-            if (layout->targets()[block] !=
+            check_target(*layout, block);
+            return block;
+        }
+
+        void check_target(
+            block_layout const& layout, std::size_t const block) const
+        {
+            if (layout.targets()[block] !=
                 (*targets)[targets->size() == 1 ? 0 : block])
             {
                 HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
@@ -187,11 +292,6 @@ namespace hpx::tensix::experimental { namespace detail {
                     "the elements are on other Tensix cores than those of "
                     "the executor");
             }
-
-            return make_command(
-                for_each_element<F, device_ptr<T>>{
-                    device_ptr<T>(layout->address()), function},
-                first, count, block * size);
         }
 
         // \param origin  the index of the first element that the core has

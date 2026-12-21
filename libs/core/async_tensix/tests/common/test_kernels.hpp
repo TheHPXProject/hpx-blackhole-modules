@@ -179,6 +179,36 @@ struct move_particle
     }
 };
 
+// For algorithms with a zip_iterator: get a tuple of elements. The same function
+// objects run on the CPUs, with values and with packs of them.
+
+// next, the five points of the stencil (middle, north, south, west, east), and
+// the factor, which is 0 where the values don't change
+struct heat_plate
+{
+    template <typename Tuple>
+    void operator()(Tuple&& t) const
+    {
+        auto const& middle = get<1>(t);
+        get<0>(t) = middle +
+            get<6>(t) *
+                (get<2>(t) + get<3>(t) + get<4>(t) + get<5>(t) - 4.0f * middle);
+    }
+};
+
+// next, middle, left, right
+struct heat_rod
+{
+    float factor;
+
+    template <typename Tuple>
+    void operator()(Tuple&& t) const
+    {
+        auto const& middle = get<1>(t);
+        get<0>(t) = middle + factor * (get<2>(t) - 2.0f * middle + get<3>(t));
+    }
+};
+
 // runs a command on the Tensix core, or on the thread that stands in for it
 template <template <typename> class Pointer>
 struct test_program
@@ -212,7 +242,15 @@ struct test_program
                     Pointer<std::uint32_t>>,
                 tensix::for_each_element<increment_element,
                     Pointer<std::uint32_t>>,
-                tensix::for_each_element<move_particle, Pointer<particle>>>()(
+                tensix::for_each_element<move_particle, Pointer<particle>>,
+                tensix::for_each_element<heat_plate,
+                    tensix::zip_ptr<Pointer<float>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>,
+                        Pointer<float const>>>,
+                tensix::for_each_element<heat_rod,
+                    tensix::zip_ptr<Pointer<float>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>>>>()(
                 env, c) ||
             tensix::call_program<sum_below, scale_both>()(env, c);
     }

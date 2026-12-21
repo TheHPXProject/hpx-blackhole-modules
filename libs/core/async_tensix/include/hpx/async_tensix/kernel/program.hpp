@@ -30,6 +30,7 @@
 
 #include "kernel_list.hpp"
 #include "protocol.hpp"
+#include "zip_ptr.hpp"
 
 #include <cstddef>
 #include <cstdint>

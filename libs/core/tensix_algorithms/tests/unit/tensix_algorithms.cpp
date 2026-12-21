@@ -733,6 +733,149 @@ void test_update_halo_after()
     }
 }
 
+///////////////////////////////////////////////////////////////////////////////
+// One step on a plate of n * n points. The loop includes the left and the right
+// edge, whose factor is 0, so that it is one loop and not one for each row.
+template <typename Policy, typename Vector>
+void plate_step(Policy const& p, Vector const& u, Vector& next, Vector const& k,
+    std::ptrdiff_t const n)
+{
+    auto const middle = u.begin() + n;
+    hpx::for_each_n(p,
+        hpx::util::zip_iterator(next.begin() + n, middle, middle - n,
+            middle + n, middle - 1, middle + 1, k.begin() + n),
+        n * (n - 2), heat_plate{});
+}
+
+template <typename Policy, typename Vector>
+void plate_steps(Policy const& p, Vector& u, Vector& next, Vector const& k,
+    std::ptrdiff_t const n, int const steps)
+{
+    for (int i = 0; i != steps; i += 2)
+    {
+        plate_step(p, u, next, k, n);
+        plate_step(p, next, u, k, n);
+    }
+}
+
+void test_zip_plate()
+{
+    constexpr std::ptrdiff_t n = 32;
+    constexpr int steps = 20;
+
+    // the upper edge is hot, the others are cold
+    std::vector<float> start(n * n, 20.0f);
+    std::vector<float> factors(n * n, 0.25f);
+    for (std::ptrdiff_t i = 0; i != n; ++i)
+    {
+        for (std::ptrdiff_t const edge :
+            {(n - 1) * n + i, i * n, i * n + n - 1, i})
+        {
+            start[edge] = edge < n ? 100.0f : 0.0f;
+            factors[edge] = 0.0f;
+        }
+    }
+
+    std::vector<float> expected = start;
+    std::vector<float> next = start;
+    plate_steps(hpx::execution::seq, expected, next, factors, n, steps);
+    HPX_TEST(expected != start);
+
+    // the same call on the CPUs and on the Tensix core, with the same bits
+    auto const on_cpus = [&](auto const& p) {
+        std::vector<float> u = start;
+        std::vector<float> v = start;
+        plate_steps(p, u, v, factors, n, steps);
+        HPX_TEST(u == expected);
+    };
+    on_cpus(hpx::execution::par);
+#if defined(HPX_HAVE_DATAPAR)
+    on_cpus(hpx::execution::simd);
+    on_cpus(hpx::execution::par_simd);
+#endif
+
+    vector<float> u(start.begin(), start.end());
+    vector<float> v(start.begin(), start.end());
+    vector<float> const k(factors.begin(), factors.end());
+    plate_steps(policy, u, v, k, n, steps);
+    HPX_TEST(to_host(u) == expected);
+
+    // an iterator that leaves its vector
+    expect_error(hpx::error::bad_parameter, "zip_iterator", [&] {
+        auto const first = std::as_const(u).begin();
+        hpx::for_each_n(policy,
+            hpx::util::zip_iterator(v.begin(), first, first - 1, first + 1), n,
+            heat_rod{0.25f});
+    });
+    expect_error(hpx::error::bad_parameter, "zip_iterator", [&] {
+        auto const first = std::as_const(u).begin();
+        hpx::for_each_n(policy,
+            hpx::util::zip_iterator(v.begin() + 1, first + 1, first, first + 2),
+            n * n - 1, heat_rod{0.25f});
+    });
+}
+
+// With several cores, the neighbors of an element may be in the halo.
+void test_zip_rod(std::size_t const max_cores)
+{
+    using hpx::execution::experimental::num_cores;
+
+    constexpr std::size_t n = 101;
+    constexpr int steps = 6;
+    float const ends[] = {100.0f, 0.0f};
+
+    // the rod with its two ends
+    std::vector<float> expected(n + 2, 20.0f);
+    expected.front() = ends[0];
+    expected.back() = ends[1];
+    std::vector<float> other = expected;
+    for (int i = 0; i != steps; ++i)
+    {
+        auto const first = expected.cbegin() + 1;
+        hpx::for_each_n(hpx::execution::seq,
+            hpx::util::zip_iterator(
+                other.begin() + 1, first, first - 1, first + 1),
+            n, heat_rod{0.25f});
+        std::swap(expected, other);
+    }
+    expected = std::vector<float>(expected.begin() + 1, expected.end() - 1);
+
+    for (std::size_t cores = 1; cores <= max_cores; ++cores)
+    {
+        auto const some = policy.with(num_cores(cores));
+        vector<float> u[2] = {
+            vector<float>(n, 20.0f, allocator<float>(some, 1)),
+            vector<float>(n, 20.0f, allocator<float>(some, 1))};
+        for (auto& v : u)
+        {
+            tensix::set_outer_halo(v, &ends[0], &ends[1]);
+            tensix::update_halo(v);
+        }
+
+        for (int i = 0; i != steps; ++i)
+        {
+            auto const first = std::as_const(u[i % 2]).begin();
+            auto& to = u[(i + 1) % 2];
+            hpx::for_each_n(some,
+                hpx::util::zip_iterator(
+                    to.begin(), first, first - 1, first + 1),
+                n, tensix::update_halo_after(to, heat_rod{0.25f}));
+        }
+        HPX_TEST(to_host(u[steps % 2]) == expected);
+
+        if (cores != 1)
+        {
+            expect_error(hpx::error::bad_parameter, "all elements", [&] {
+                auto const first = std::as_const(u[0]).begin();
+                hpx::for_each_n(some,
+                    hpx::util::zip_iterator(
+                        u[1].begin(), first, first - 1, first + 1),
+                    n - 1, tensix::update_halo_after(u[1], heat_rod{0.25f}));
+            });
+        }
+    }
+}
+
 // Memory that is in use on only some of the cores
 void test_common_memory()
 {
@@ -761,6 +904,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
         test_for_each_index();
         test_for_each_element();
         test_task();
+        test_zip_plate();
         test_executor();
         test_vector();
         test_memory();
@@ -774,6 +918,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
         test_halo_task();
         test_update_halo_after();
         test_outer_halo();
+        test_zip_rod(cores.size());
         test_common_memory();
         survivor = vector<float>(10);
     }

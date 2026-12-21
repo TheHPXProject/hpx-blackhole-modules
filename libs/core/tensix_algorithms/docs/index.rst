@@ -87,6 +87,45 @@ pointers as members:
     hpx::for_each_n(policy, iterator(0), v.size() - 1,
         difference{std::as_const(v).data().device_ptr(), w.data().device_ptr()});
 
+Elements of several vectors
+---------------------------
+
+Instead of indices, a ``hpx::util::zip_iterator`` can join the iterators of
+several vectors, or of one vector at several offsets. The function object gets a
+tuple of references. The same algorithm then runs on the CPUs too, with ``seq``,
+``par`` or ``simd``:
+
+.. code-block:: c++
+
+    // next, middle, left, right
+    struct smooth
+    {
+        float factor;
+
+        template <typename Tuple>
+        void operator()(Tuple&& t) const
+        {
+            get<0>(t) = get<1>(t) +
+                factor * (get<2>(t) - 2.0f * get<1>(t) + get<3>(t));
+        }
+    };
+
+    // the program on the Tensix core
+    using in = block_ptr<float const>;
+    function_program<
+        for_each_element<smooth, zip_ptr<block_ptr<float>, in, in, in>>>
+
+    // the application, for the elements that have two neighbors
+    auto const middle = std::as_const(u).begin() + 1;
+    hpx::for_each_n(policy,
+        hpx::util::zip_iterator(next.begin() + 1, middle, middle - 1, middle + 1),
+        u.size() - 2, smooth{0.25f});
+
+``get`` has no namespace, as the tuples of the two sides have different types.
+Each iterator takes 4 of the 28 bytes that a function object has. On several
+cores, the first iterator has to run over all elements of its vector, and the
+others may also reach the elements of the halo, see below.
+
 Several cores
 =============
 
