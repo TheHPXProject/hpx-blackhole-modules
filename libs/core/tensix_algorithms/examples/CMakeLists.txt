@@ -5,12 +5,14 @@
 # file LICENSE_1_0.txt or copy at http:#www.boost.org/LICENSE_1_0.txt)
 
 if(HPX_WITH_EXAMPLES)
-  add_hpx_pseudo_target(examples.modules.async_tensix)
-  add_hpx_pseudo_dependencies(examples.modules examples.modules.async_tensix)
+  add_hpx_pseudo_target(examples.modules.tensix_algorithms)
+  add_hpx_pseudo_dependencies(
+    examples.modules examples.modules.tensix_algorithms
+  )
   if(HPX_WITH_TESTS AND HPX_WITH_TESTS_EXAMPLES)
-    add_hpx_pseudo_target(tests.examples.modules.async_tensix)
+    add_hpx_pseudo_target(tests.examples.modules.tensix_algorithms)
     add_hpx_pseudo_dependencies(
-      tests.examples.modules tests.examples.modules.async_tensix
+      tests.examples.modules tests.examples.modules.tensix_algorithms
     )
   endif()
 else()
@@ -39,12 +41,14 @@ foreach(example_program ${example_programs})
   add_hpx_executable(
     ${example_program} INTERNAL_FLAGS
     SOURCES ${sources} ${${example_program}_FLAGS}
-    FOLDER "Examples/Modules/Core/AsyncTensix"
+    FOLDER "Examples/Modules/Core/TensixAlgorithms"
   )
 
   add_dependencies(${example_program} ${example_program}_kernel)
 
-  add_hpx_example_target_dependencies("modules.async_tensix" ${example_program})
+  add_hpx_example_target_dependencies(
+    "modules.tensix_algorithms" ${example_program}
+  )
 
   # in Tenstorrent's simulator, as the card may be in use
   if(HPX_WITH_TESTS
@@ -54,7 +58,7 @@ foreach(example_program ${example_programs})
 
     foreach(cores 1 4)
       add_hpx_example_test(
-        "modules.async_tensix" ${example_program}_ttsim_${cores}
+        "modules.tensix_algorithms" ${example_program}_ttsim_${cores}
         EXECUTABLE ${example_program}
         PSEUDO_DEPS_NAME ${example_program}
         THREADS_PER_LOCALITY 4

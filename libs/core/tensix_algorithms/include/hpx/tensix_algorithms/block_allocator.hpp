@@ -4,7 +4,7 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-/// \file hpx/async_tensix/block_allocator.hpp
+/// \file hpx/tensix_algorithms/block_allocator.hpp
 
 #pragma once
 
@@ -13,15 +13,15 @@
 #include <hpx/async_tensix/get_targets.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/async_tensix/target.hpp>
-#include <hpx/async_tensix/target_ptr.hpp>
 #include <hpx/async_tensix/tensix_executor.hpp>
-#include <hpx/async_tensix/traits/access_target.hpp>
-#include <hpx/async_tensix/value_proxy.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/execution.hpp>
 #include <hpx/modules/execution_base.hpp>
 #include <hpx/modules/futures.hpp>
 #include <hpx/modules/timing.hpp>
+#include <hpx/tensix_algorithms/target_ptr.hpp>
+#include <hpx/tensix_algorithms/traits/access_target.hpp>
+#include <hpx/tensix_algorithms/value_proxy.hpp>
 
 #include <cstddef>
 #include <cstdint>

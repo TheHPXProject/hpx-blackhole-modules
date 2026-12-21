@@ -15,6 +15,7 @@
 #include <hpx/modules/async_tensix.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/iterator_support.hpp>
+#include <hpx/modules/tensix_algorithms.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -22,8 +23,8 @@
 #include <memory>
 #include <vector>
 
-#include "../common/test_cores.hpp"
-#include "../common/test_kernels.hpp"
+#include "../../../async_tensix/tests/common/test_cores.hpp"
+#include "../../../async_tensix/tests/common/test_kernels.hpp"
 
 template <typename F>
 void measure(char const* name, std::size_t const n, F&& f)

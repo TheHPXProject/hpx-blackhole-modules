@@ -1,0 +1,40 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+if(NOT HPX_WITH_TENSIX)
+  return()
+endif()
+
+set(tensix_algorithms_headers
+    hpx/tensix_algorithms/algorithms.hpp
+    hpx/tensix_algorithms/block_allocator.hpp
+    hpx/tensix_algorithms/target_ptr.hpp
+    hpx/tensix_algorithms/traits/access_target.hpp
+    hpx/tensix_algorithms/transfer.hpp
+    hpx/tensix_algorithms/value_proxy.hpp
+)
+
+include(HPX_AddModule)
+add_hpx_module(
+  core tensix_algorithms
+  GLOBAL_HEADER_GEN ON
+  HEADERS ${tensix_algorithms_headers}
+  MODULE_DEPENDENCIES
+    hpx_algorithms
+    hpx_async_tensix
+    hpx_compute_local
+    hpx_config
+    hpx_datastructures
+    hpx_errors
+    hpx_execution
+    hpx_execution_base
+    hpx_functional
+    hpx_futures
+    hpx_iterator_support
+    hpx_thread_support
+    hpx_timing
+  CMAKE_SUBDIRS examples tests
+)

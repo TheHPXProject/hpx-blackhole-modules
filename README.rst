@@ -13,8 +13,10 @@ Modules that let `HPX <https://github.com/TheHPXProject/hpx>`_ use Tenstorrent's
 Blackhole cards. They are for applications that run on the card itself, on Linux
 on its RISC-V CPUs.
 
-* ``async_tensix``: runs kernels and ``hpx::for_each`` on the Tensix cores, see
-  its `documentation <libs/core/async_tensix/docs/index.rst>`_. The example
+* ``async_tensix``: runs kernels on the Tensix cores, see its `documentation
+  <libs/core/async_tensix/docs/index.rst>`_.
+* ``tensix_algorithms``: runs ``hpx::for_each`` on the Tensix cores, see its
+  `documentation <libs/core/tensix_algorithms/docs/index.rst>`_. The example
   ``1d_stencil_4_tensix`` is a 1D stencil.
 * ``parcelport_blackhole``: connects the localities on the four CPUs of a card
   over the network of the chip, see its `documentation

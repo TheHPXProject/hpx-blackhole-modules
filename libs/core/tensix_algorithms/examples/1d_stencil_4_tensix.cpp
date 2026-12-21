@@ -26,6 +26,7 @@
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/iterator_support.hpp>
 #include <hpx/modules/synchronization.hpp>
+#include <hpx/modules/tensix_algorithms.hpp>
 
 #include <cmath>
 #include <cstddef>

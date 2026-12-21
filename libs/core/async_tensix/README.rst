@@ -9,6 +9,6 @@
 async_tensix
 ============
 
-Runs kernels and parallel algorithms on the Tensix cores of a Tenstorrent
+Runs kernels on the Tensix cores of a Tenstorrent
 Blackhole card, and returns futures for them. See the `documentation
 <docs/index.rst>`_.

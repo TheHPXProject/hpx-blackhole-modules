@@ -4,12 +4,11 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http:#www.boost.org/LICENSE_1_0.txt)
 
-set(tests tensix_algorithms tensix_core_pool tensix_executor)
+set(tests tensix_core_pool tensix_executor)
 
 # Needs no Tensix core, so it isn't run in ttsim below
 set(host_tests tensix_core_lock)
 
-set(tensix_algorithms_PARAMETERS THREADS_PER_LOCALITY 4)
 set(tensix_core_pool_PARAMETERS THREADS_PER_LOCALITY 4)
 set(tensix_executor_PARAMETERS THREADS_PER_LOCALITY 4)
 

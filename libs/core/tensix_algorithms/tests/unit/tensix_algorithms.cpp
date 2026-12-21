@@ -14,6 +14,7 @@
 #include <hpx/modules/async_tensix.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/iterator_support.hpp>
+#include <hpx/modules/tensix_algorithms.hpp>
 #include <hpx/modules/testing.hpp>
 
 #include <algorithm>
@@ -27,8 +28,8 @@
 #include <utility>
 #include <vector>
 
-#include "../common/test_cores.hpp"
-#include "../common/test_kernels.hpp"
+#include "../../../async_tensix/tests/common/test_cores.hpp"
+#include "../../../async_tensix/tests/common/test_kernels.hpp"
 
 using iterator = hpx::util::counting_iterator<std::size_t>;
 inline auto const policy = hpx::execution::par.on(tensix::tensix_device);

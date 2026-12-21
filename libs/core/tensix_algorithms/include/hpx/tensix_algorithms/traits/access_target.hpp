@@ -8,8 +8,8 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/target.hpp>
-#include <hpx/async_tensix/target_ptr.hpp>
 #include <hpx/modules/compute_local.hpp>
+#include <hpx/tensix_algorithms/target_ptr.hpp>
 
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
 #include <type_traits>

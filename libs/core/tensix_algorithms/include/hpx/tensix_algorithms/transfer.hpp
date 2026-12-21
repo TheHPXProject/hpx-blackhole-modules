@@ -4,7 +4,7 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-/// \file hpx/async_tensix/transfer.hpp
+/// \file hpx/tensix_algorithms/transfer.hpp
 ///
 /// Lets HPX's algorithms copy whole blocks between the memory of the
 /// application and that of the Tensix cores, instead of single elements.
@@ -12,10 +12,10 @@
 #pragma once
 
 #include <hpx/config.hpp>
-#include <hpx/async_tensix/block_allocator.hpp>
 #include <hpx/modules/algorithms.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/iterator_support.hpp>
+#include <hpx/tensix_algorithms/block_allocator.hpp>
 
 #include <cstddef>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
