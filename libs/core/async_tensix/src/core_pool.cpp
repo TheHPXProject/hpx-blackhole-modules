@@ -33,11 +33,6 @@ namespace hpx::tensix::experimental {
 
         using clock = std::chrono::steady_clock;
         using position_type = std::pair<unsigned, unsigned>;
-
-        // card_memory uses two windows of the L2CPU for each core, and
-        // windows 216 to 223 are free (see bh_nodes.c of the card's Linux)
-        constexpr unsigned first_window = 216;
-        constexpr std::size_t card_windows = 4;
     }    // namespace
 
     ///////////////////////////////////////////////////////////////////////////
@@ -72,8 +67,8 @@ namespace hpx::tensix::experimental {
     ///////////////////////////////////////////////////////////////////////////
     struct core_pool::data
     {
-        // One place for a core. It keeps its windows; the core in it changes
-        // when it fails, or when another process had the old one.
+        // One place for a core. The core in it changes when it fails, or
+        // when another process had the old one.
         struct slot
         {
             enum class state
@@ -85,7 +80,6 @@ namespace hpx::tensix::experimental {
             };
 
             state st = state::empty;
-            unsigned window = 0;    // the first of its two windows (card only)
 
             // valid unless empty. The core doesn't change while the slot is
             // leased, so the owner reads it without the lock.
@@ -163,14 +157,13 @@ namespace hpx::tensix::experimental {
         // another process of this node has the core, and other errors if the
         // core can't be used.
         std::unique_ptr<tensix_core> load(pool_options const& options,
-            position_type const position, unsigned const window,
-            std::vector<std::uint32_t> image)
+            position_type const position, std::vector<std::uint32_t> image)
         {
             std::unique_ptr<device_memory> memory;
             if (options.where == pool_options::kind::card)
             {
                 memory = std::make_unique<card_memory>(
-                    position.first, position.second, window, HPX_MOVE(image));
+                    position.first, position.second, HPX_MOVE(image));
             }
             else
             {
@@ -189,12 +182,7 @@ namespace hpx::tensix::experimental {
         std::size_t n = options.where == pool_options::kind::none ?
             0 :
             (std::min) (options.max_cores, options.share.size());
-        if (options.where == pool_options::kind::card)
-            n = (std::min) (n, card_windows);
-
         slots.resize(n);
-        for (std::size_t i = 0; i != n; ++i)
-            slots[i].window = first_window + 2 * static_cast<unsigned>(i);
     }
 
     std::optional<std::size_t> core_pool::data::take(program const& p)
@@ -242,9 +230,8 @@ namespace hpx::tensix::experimental {
         s.st = slot::state::loading;
         l.unlock();
 
-        // Stop the old program first: this releases the lock of its core, and
-        // the windows are free for the new one. The old core is tried first
-        // again, as it is most likely still free.
+        // Stop the old program first: this releases the lock of its core. The
+        // old core is tried first again, as it is most likely still free.
         old.reset();
 
         std::vector<position_type> candidates;
@@ -280,7 +267,7 @@ namespace hpx::tensix::experimental {
             bool usable = true;
             try
             {
-                core = load(options, candidate, s.window, p.image);
+                core = load(options, candidate, p.image);
                 position = candidate;
                 break;
             }
@@ -365,8 +352,8 @@ namespace hpx::tensix::experimental {
 
                 if (failed[i])
                 {
-                    // The slot keeps its windows for another core; this core
-                    // isn't tried again
+                    // The slot is free for another core; this core isn't
+                    // tried again
                     retired.push_back(s.position);
                     ++totals.retired;
                     broken.push_back(HPX_MOVE(s.core));

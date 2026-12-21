@@ -92,9 +92,8 @@ namespace hpx::tensix::experimental {
         /// coordinator (the host) gives each node its share.
         std::vector<std::pair<unsigned, unsigned>> share;
 
-        /// At most this many cores at a time. card_memory needs two windows of
-        /// the L2CPU for each, and windows 216 to 223 are free: at most 4.
-        std::size_t max_cores = 4;
+        /// At most this many cores at a time; by default all of the share
+        std::size_t max_cores = static_cast<std::size_t>(-1);
 
         /// A kernel that doesn't end within this time fails (see
         /// tensix_core). A setting of the pool: a core keeps its tensix_core

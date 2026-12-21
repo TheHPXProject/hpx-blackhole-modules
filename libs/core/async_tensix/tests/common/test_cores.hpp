@@ -36,9 +36,7 @@ inline hpx::program_options::options_description test_options()
          "position of the first core, the others are below it")
         ("y", value<unsigned>()->default_value(2), "")
         ("cores", value<unsigned>()->default_value(3),
-         "use at most this many cores")
-        ("window", value<unsigned>()->default_value(220),
-         "for card: the first 2 MB window to use, each core needs two");
+         "use at most this many cores");
     // clang-format on
     return desc;
 }
@@ -65,9 +63,8 @@ inline std::unique_ptr<tensix::tensix_core> make_core(
     }
     else if (on == "card")
     {
-        memory = std::make_unique<tensix::card_memory>(x, y,
-            vm["window"].as<unsigned>() + 2 * i,
-            vm["program"].as<std::string>());
+        memory = std::make_unique<tensix::card_memory>(
+            x, y, vm["program"].as<std::string>());
     }
     else
     {

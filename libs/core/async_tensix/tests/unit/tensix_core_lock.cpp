@@ -11,6 +11,7 @@
 // a child holds a core and is killed, and the core has to be free afterwards.
 
 #include <hpx/async_tensix/detail/core_lock.hpp>
+#include <hpx/async_tensix/detail/tensix_tile.hpp>
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/testing.hpp>
 
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 
 #include <sys/wait.h>
@@ -108,6 +110,25 @@ namespace {
         HPX_TEST_EQ(
             try_lock(1, 2, directory + "/missing"), hpx::error::kernel_error);
     }
+
+    // The lock of a core is also that of its window: no two cores may have the
+    // same one, or that of the registers
+    void test_windows()
+    {
+        namespace detail = hpx::tensix::experimental::detail;
+
+        std::set<unsigned> windows{detail::registers_window};
+        for (unsigned x = 1; x <= 14; ++x)
+        {
+            if (x == 8 || x == 9)
+                continue;    // no Tensix cores in these columns
+            for (unsigned y = 2; y <= 11; ++y)
+                windows.insert(detail::l1_window(x, y));
+        }
+        HPX_TEST_EQ(windows.size(), std::size_t(121));
+        HPX_TEST_EQ(*windows.begin(), 16u);
+        HPX_TEST_EQ(*windows.rbegin(), 136u);
+    }
 }    // namespace
 
 int main()
@@ -123,6 +144,7 @@ int main()
     test_in_this_process(directory);
     test_killed_process(directory);
     test_missing_directory(directory);
+    test_windows();
 
     std::filesystem::remove_all(directory);
     return hpx::util::report_errors();

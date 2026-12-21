@@ -346,8 +346,7 @@ std::vector<std::unique_ptr<hpx::tensix::experimental::tensix_core>> make_cores(
         }
         else
         {
-            memory = std::make_unique<tensix::card_memory>(
-                x, y + i, vm["window"].as<unsigned>() + 2 * i, program);
+            memory = std::make_unique<tensix::card_memory>(x, y + i, program);
         }
         cores.push_back(
             std::make_unique<tensix::tensix_core>(std::move(memory)));
@@ -478,14 +477,12 @@ int main(int argc, char* argv[])
         ("program", value<std::string>()->default_value("kernel.bin"),
          "the program for the Tensix cores")
         ("cores", value<unsigned>()->default_value(1),
-         "number of Tensix cores, on the card at most 4 per node")
+         "number of Tensix cores")
         ("ttsim", value<std::string>(),
          "use this simulator (the file libttsim_bh.so) instead of the card")
         ("x", value<unsigned>()->default_value(1),
          "position of the first core, the others are at the next y")
         ("y", value<unsigned>()->default_value(2), "")
-        ("window", value<unsigned>()->default_value(216),
-         "card: the first 2 MB window to use, each core needs two")
         ("no-header", "do not print out the csv header row")
     ;
     // clang-format on

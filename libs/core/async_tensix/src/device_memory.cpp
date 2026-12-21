@@ -98,10 +98,16 @@ namespace hpx::tensix::experimental {
         constexpr std::uint64_t windows = 0x430000000;
         constexpr std::uint64_t window_size = 2 * 1024 * 1024;
         constexpr std::uint64_t own_niu = 0x20056000;
-        constexpr unsigned first_window = 216;
-        constexpr unsigned last_window = 223;
 
         using detail::check;
+        using detail::registers_window;
+
+        // one window for each core, none of them the registers', and all of
+        // them below the ones bh_nodes reserves
+        static_assert(detail::l1_window(1, 2) == detail::first_l1_window);
+        static_assert(detail::l1_window(14, 11) ==
+            detail::first_l1_window + detail::l1_windows - 1);
+        static_assert(detail::l1_window(14, 11) < 160);
 
         [[noreturn]] void throw_errno(std::string const& what)
         {
@@ -162,42 +168,42 @@ namespace hpx::tensix::experimental {
             std::size_t size_;
         };
 
-        // A window to 2 MB of a Tensix core. The destructor restores the old
-        // configuration.
+        // A window of the L2CPU: 2 MB of its addresses that lead to a tile
         class window
         {
         public:
-            window(file const& memory, unsigned const index, unsigned const x,
-                unsigned const y, std::uint32_t const address)
-              : lock_(
-                    "/run/hpx-tensix-window-" + std::to_string(index), O_CREAT)
-              , configs_(memory, window_config, 4096)
+            // Doesn't point anywhere yet
+            window(file const& memory, unsigned const index)
+              : configs_(memory, window_config, 4096)
               , memory_(memory, windows + index * window_size, window_size)
               , config_(configs_.get() + 4 * index)
             {
-                check(::flock(lock_.get(), LOCK_EX | LOCK_NB) == 0,
-                    "another program uses this window");
-                for (std::size_t i = 0; i != 4; ++i)
-                    old_[i] = config_[i];
+            }
+            window(window const&) = delete;
+            window& operator=(window const&) = delete;
+            ~window() = default;
 
+            // Points the window at the 2 MB around address of the tile (x, y).
+            // Nobody else may use it meanwhile.
+            void point_at(
+                std::uint32_t const position, std::uint32_t const address)
+            {
                 // NoC 0, normal writes: posted ones can overtake each other
                 std::uint32_t const value[4] = {
                     static_cast<std::uint32_t>(address / window_size), 0,
-                    x | y << 6, 0};
-                configure(value);
+                    position, 0};
+
+                // The accesses through the window before and after this don't
+                // move across the fences: they are to different tiles.
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+                for (std::size_t i = 0; i != 4; ++i)
+                    config_[i] = value[i];
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
 
                 bool ok = true;
                 for (std::size_t i = 0; i != 4; ++i)
                     ok = ok && config_[i] == value[i];
-                if (!ok)
-                    configure(old_);
                 check(ok, "can't configure a window");
-            }
-            window(window const&) = delete;
-            window& operator=(window const&) = delete;
-            ~window()
-            {
-                configure(old_);
             }
 
             word* at(std::uint32_t const address) const
@@ -206,19 +212,86 @@ namespace hpx::tensix::experimental {
             }
 
         private:
-            void configure(std::uint32_t const (&value)[4])
-            {
-                hpx::atomic_thread_fence(std::memory_order_seq_cst);
-                for (std::size_t i = 0; i != 4; ++i)
-                    config_[i] = value[i];
-                hpx::atomic_thread_fence(std::memory_order_seq_cst);
-            }
-
-            file lock_;
             mapping configs_;
             mapping memory_;
             word* config_;
-            std::uint32_t old_[4] = {};
+        };
+
+        // The registers of a Tensix core. They are used only to set the core
+        // up, and to start and stop it, so all cores share one window, which
+        // is pointed at the core for each access.
+        class shared_registers
+        {
+        public:
+            shared_registers(file const& memory, std::uint32_t const position)
+              : lock_("/run/hpx-tensix-registers", O_CREAT)
+              , window_(memory, registers_window)
+              , position_(position)
+            {
+            }
+
+            void write(std::uint32_t const address, std::uint32_t const* from,
+                std::size_t const n)
+            {
+                locked const l(lock_);
+                window_.point_at(position_, address);
+                std::copy_n(from, n, window_.at(address));
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+
+                // Reading a register back makes sure that the writes have
+                // arrived before the window moves on.
+                [[maybe_unused]] std::uint32_t const arrived =
+                    *window_.at(address);
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            }
+            void read(std::uint32_t const address, std::uint32_t* to,
+                std::size_t const n)
+            {
+                locked const l(lock_);
+                window_.point_at(position_, address);
+                std::copy_n(window_.at(address), n, to);
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            }
+
+        private:
+            // Keeps out the other threads of this process, and with flock()
+            // the other processes of this node. Linux releases the flock()
+            // of a process that is killed. Nothing suspends the HPX thread
+            // while this is held, and it is held for a few accesses only.
+            class locked
+            {
+            public:
+                explicit locked(file const& f)
+                  : l_(mtx())
+                  , fd_(f.get())
+                {
+                    while (::flock(fd_, LOCK_EX) != 0)
+                    {
+                        if (errno != EINTR)
+                            throw_errno("can't lock the registers' window");
+                    }
+                }
+                locked(locked const&) = delete;
+                locked& operator=(locked const&) = delete;
+                ~locked()
+                {
+                    ::flock(fd_, LOCK_UN);
+                }
+
+            private:
+                static std::mutex& mtx()
+                {
+                    static std::mutex m;
+                    return m;
+                }
+
+                std::lock_guard<std::mutex> l_;
+                int fd_;
+            };
+
+            file lock_;
+            window window_;
+            std::uint32_t position_;
         };
 
         // The checks that don't access the Tensix core
@@ -252,8 +325,7 @@ namespace hpx::tensix::experimental {
                 "this isn't an L2CPU of a Blackhole card");
         }
 
-        void check_node(file const& memory, unsigned const x, unsigned const y,
-            unsigned const index)
+        void check_node(file const& memory, unsigned const x, unsigned const y)
         {
             mapping const niu(memory, own_niu, 4096);
             word* const r = niu.get();
@@ -262,8 +334,6 @@ namespace hpx::tensix::experimental {
             check((r[detail::niu_cfg_0 / 4] >> 14 & 1) != 0,
                 "the Tensix cores aren't renumbered");
             detail::check_position(x, y);
-            check(index >= first_window && index < last_window,
-                "the window must be between 216 and 222");
         }
     }    // namespace
 
@@ -301,7 +371,7 @@ namespace hpx::tensix::experimental {
     ///////////////////////////////////////////////////////////////////////////
     struct card_memory::data
     {
-        data(unsigned const x, unsigned const y, unsigned const index,
+        data(unsigned const x, unsigned const y,
             std::vector<std::uint32_t> image)
           : program((check_platform(), detail::check_program(image),
                 HPX_MOVE(image)))
@@ -309,8 +379,9 @@ namespace hpx::tensix::experimental {
           , memory("/dev/mem")
           // Check the node and the position first, then take the core before
           // any window points at it: another process may be using it.
-          , lock((check_node(memory, x, y, index), x), y)
-          , registers(memory, index, x, y, detail::tensix_niu)
+          , lock((check_node(memory, x, y), x), y)
+          , registers(memory, position)
+          , l1(memory, detail::l1_window(x, y))
         {
             // These registers can be read even if the tile has no clock.
             auto const niu = [this](std::uint32_t const offset) {
@@ -323,7 +394,8 @@ namespace hpx::tensix::experimental {
             check((niu(detail::niu_cfg_0) >> 12 & 1) == 0,
                 "this Tensix core has no clock");
 
-            l1 = std::make_unique<window>(memory, index + 1, x, y, 0);
+            // The lock of the core is also that of this window
+            l1.point_at(position, 0);
             detail::hold_processors(*this);
         }
         data(data const&) = delete;
@@ -336,20 +408,22 @@ namespace hpx::tensix::experimental {
             write(detail::soft_reset, &value, 1);
         }
 
-        word* at(std::uint32_t const address) const
-        {
-            return address < l1_size ? l1->at(address) : registers.at(address);
-        }
         void write(std::uint32_t const address, std::uint32_t const* from,
-            std::size_t const n) const
+            std::size_t const n)
         {
-            std::copy_n(from, n, at(address));
+            if (address >= l1_size)
+                return registers.write(address, from, n);
+
+            std::copy_n(from, n, l1.at(address));
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
         }
-        void read(std::uint32_t const address, std::uint32_t* to,
-            std::size_t const n) const
+        void read(
+            std::uint32_t const address, std::uint32_t* to, std::size_t const n)
         {
-            std::copy_n(at(address), n, to);
+            if (address >= l1_size)
+                return registers.read(address, to, n);
+
+            std::copy_n(l1.at(address), n, to);
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
         }
 
@@ -357,19 +431,19 @@ namespace hpx::tensix::experimental {
         std::uint32_t position;
         file memory;
         detail::core_lock lock;    // released after the windows below
-        window registers;
-        std::unique_ptr<window> l1;
+        shared_registers registers;
+        window l1;
     };
 
-    card_memory::card_memory(unsigned const x, unsigned const y,
-        unsigned const window, std::string const& program)
-      : card_memory(x, y, window, detail::read_program(program))
+    card_memory::card_memory(
+        unsigned const x, unsigned const y, std::string const& program)
+      : card_memory(x, y, detail::read_program(program))
     {
     }
 
-    card_memory::card_memory(unsigned const x, unsigned const y,
-        unsigned const window, std::vector<std::uint32_t> program)
-      : data_(std::make_unique<data>(x, y, window, HPX_MOVE(program)))
+    card_memory::card_memory(
+        unsigned const x, unsigned const y, std::vector<std::uint32_t> program)
+      : data_(std::make_unique<data>(x, y, HPX_MOVE(program)))
     {
     }
 

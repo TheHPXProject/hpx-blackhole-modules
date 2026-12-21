@@ -316,25 +316,25 @@ void test_num_cores(std::size_t const cores)
         }
 
         // copies, also of parts, that aren't divided like the blocks
-        std::vector<std::uint32_t> values(50);
+        std::vector<std::uint32_t> values(60);
         for (std::size_t i = 0; i != values.size(); ++i)
             values[i] = static_cast<std::uint32_t>(i * i);
         vector<std::uint32_t> const squares(
             values.begin(), values.end(), allocator<std::uint32_t>(some, 2));
         HPX_TEST(to_host(squares) == values);
 
-        vector<std::uint32_t> parts(50, 1u, alloc);
+        vector<std::uint32_t> parts(60, 1u, alloc);
         std::list<int> const numbers = {-1, -2, -3};
         hpx::copy(squares.begin() + 3, squares.end() - 3, parts.begin() + 5);
         hpx::copy(numbers.begin(), numbers.end(), parts.begin() + 24);
         hpx::copy_n(values.begin(), 2, parts.begin());
-        std::vector<std::uint32_t> expected(50, 1u);
+        std::vector<std::uint32_t> expected(60, 1u);
         std::copy(values.begin() + 3, values.end() - 3, expected.begin() + 5);
         std::copy(numbers.begin(), numbers.end(), expected.begin() + 24);
         std::copy_n(values.begin(), 2, expected.begin());
         HPX_TEST(to_host(parts) == expected);
 
-        std::vector<std::uint32_t> result(50);
+        std::vector<std::uint32_t> result(60);
         hpx::copy(
             hpx::execution::par, parts.begin(), parts.end(), result.begin());
         HPX_TEST(result == expected);
@@ -347,17 +347,19 @@ void test_num_cores(std::size_t const cores)
             continue;
 
         // the chunks of a part wouldn't be the blocks of the vector
-        vector<std::uint32_t> v(10, alloc);
+        // (at least two elements on each core, and fewer on the last one)
+        std::size_t const size = 4 * used - 2;
+        vector<std::uint32_t> v(size, alloc);
         auto const data = v.data().device_ptr();
         expect_error(hpx::error::bad_parameter, "index 0", [&] {
-            hpx::for_each_n(some, iterator(1), 9, set_index{data, 0u});
+            hpx::for_each_n(some, iterator(1), size - 1, set_index{data, 0u});
         });
         expect_error(hpx::error::bad_parameter, "index 0", [&] {
             hpx::for_each(some, v.begin() + 1, v.end(), increment_element{});
         });
         expect_error(hpx::error::bad_parameter, "index 0", [&] {
-            hpx::for_each(some(hpx::execution::task), v.begin(), v.begin() + 5,
-                increment_element{})
+            hpx::for_each(some(hpx::execution::task), v.begin(),
+                v.begin() + size / 2, increment_element{})
                 .get();
         });
 
@@ -373,8 +375,8 @@ void test_num_cores(std::size_t const cores)
         });
         hpx::for_each(policy.on(tensix::tensix_executor(alloc.target().back())),
             v.end() - 1, v.end(), increment_element{});
-        HPX_TEST_EQ(v[9], 1u);
-        HPX_TEST_EQ(v[8], 0u);
+        HPX_TEST_EQ(v[size - 1], 1u);
+        HPX_TEST_EQ(v[size - 2], 0u);
 
         // the halo doesn't fit
         expect_error(hpx::error::bad_parameter, "neighbor", [&] {
@@ -384,7 +386,7 @@ void test_num_cores(std::size_t const cores)
 
         // an error on all cores
         expect_error(hpx::error::kernel_error, "know", [&] {
-            hpx::for_each_n(some, iterator(0), 10, unknown_function{data});
+            hpx::for_each_n(some, iterator(0), size, unknown_function{data});
         });
     }
 }
@@ -522,21 +524,19 @@ void test_outer_halo()
         }
     }
 
-    // several elements on each side
+    // several elements on each side, with one less on the last core
+    std::size_t const n = 8 * all.size() - 1;
     std::vector<std::uint32_t> const before = {1u, 2u, 3u};
     std::vector<std::uint32_t> const after = {4u, 5u, 6u};
-    vector<std::uint32_t> v(20, 9u, allocator<std::uint32_t>(all, 3));
+    vector<std::uint32_t> v(n, 9u, allocator<std::uint32_t>(all, 3));
     set_outer_halo(v, before.data(), after.data());
-    HPX_TEST(to_host(v) == std::vector<std::uint32_t>(20, 9u));
+    HPX_TEST(to_host(v) == std::vector<std::uint32_t>(n, 9u));
     std::vector<std::uint32_t> words(3);
     std::uint32_t const begin = v.data().device_ptr().address();
     all.front().native_handle().get_device().read(begin - 12, words.data(), 3);
     HPX_TEST(words == before);
-    std::size_t const block = (20 + all.size() - 1) / all.size();
-    std::size_t const last = 19 / block;
-    all[last].native_handle().get_device().read(
-        static_cast<std::uint32_t>(begin + 4 * (20 - last * block)),
-        words.data(), 3);
+    all.back().native_handle().get_device().read(
+        static_cast<std::uint32_t>(begin + 4 * 7), words.data(), 3);
     HPX_TEST(words == after);
 
     vector<std::uint32_t> nothing;
@@ -674,7 +674,7 @@ void test_update_halo_after()
         }
 
         // the largest function object, and a halo of several elements
-        std::uint32_t const n = 40;
+        auto const n = static_cast<std::uint32_t>(10 * cores - 1);
         vector<float> a(n, 2.0f, allocator<float>(some));
         vector<float> b(n, 3.0f, allocator<float>(some));
         vector<float> to(n, allocator<float>(some, 3));

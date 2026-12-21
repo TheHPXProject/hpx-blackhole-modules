@@ -135,14 +135,15 @@ this object decides whether it is a real core or a simulated one:
         memory = std::make_unique<tensix::ttsim_memory>(
             "libttsim_bh.so", 1, 2, "kernel.bin");
     else
-        memory = std::make_unique<tensix::card_memory>(1, 2, 216, "kernel.bin");
+        memory = std::make_unique<tensix::card_memory>(1, 2, "kernel.bin");
 
     tensix::tensix_core core(std::move(memory));
 
 Nothing else in the application changes.
 
 * ``card_memory`` is a core of the card. Its arguments are the position of the
-  core, the first of two windows of the CPU to reach it with, and the program.
+  core and the program. It uses the 2 MB windows 16 to 136 of the CPU, which
+  nothing else on the node may use.
 * ``ttsim_memory`` runs the same program in `ttsim
   <https://github.com/tenstorrent/ttsim>`_, Tenstorrent's simulator. All simulated
   cores of an application are on one card and can copy to each other. The results

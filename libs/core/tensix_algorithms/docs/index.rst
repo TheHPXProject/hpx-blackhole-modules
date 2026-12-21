@@ -45,7 +45,7 @@ allocator, ``block_allocator``, uses the memory of the cores:
     using vector = hpx::compute::vector<float, tensix::block_allocator<float>>;
 
     tensix::tensix_core core(
-        std::make_unique<tensix::card_memory>(1, 2, 220, "program.bin"));
+        std::make_unique<tensix::card_memory>(1, 2, "program.bin"));
     vector v(values.begin(), values.end());    // from a std::vector<float>
     hpx::for_each(hpx::execution::par.on(tensix::tensix_device), v.begin(),
         v.end(), scale{2.0f});

@@ -51,6 +51,25 @@ namespace hpx::tensix::experimental::detail {
             "there is no Tensix core at this position");
     }
 
+    // The 2 MB windows of an L2CPU that card_memory uses, of the 224 it has:
+    // one shared by all cores, for their registers, and behind it one for the
+    // L1 of each of the 120 Tensix cores of a card. A core always has the same
+    // window, so the lock of the core (core_lock) is also that of its window.
+    //
+    // Nothing else on the node may use these: the card's firmware is reported
+    // to write 0 to 8, and the kernel module bh_nodes reserves 160 to 191.
+    inline constexpr unsigned registers_window = 16;
+    inline constexpr unsigned first_l1_window = registers_window + 1;
+    inline constexpr unsigned l1_windows = 12 * 10;    // columns, rows
+
+    // The position has to be one that check_position accepts.
+    constexpr unsigned l1_window(unsigned const x, unsigned const y) noexcept
+    {
+        // columns 1 to 7 and 10 to 14, rows 2 to 11
+        unsigned const column = x < 10 ? x - 1 : x - 3;
+        return first_l1_window + column * 10 + (y - 2);
+    }
+
     // A program has to fit below the mailbox, which it uses to receive
     // commands
     inline void check_program(std::vector<std::uint32_t> const& words)
