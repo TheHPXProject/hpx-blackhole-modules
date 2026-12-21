@@ -15,6 +15,7 @@
 #include "kernel_list.hpp"
 #include "protocol.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <tuple>
 
@@ -44,8 +45,9 @@ namespace hpx::tensix::experimental {
     ///         zip_ptr<block_ptr<float>, in, in, in>>>
     /// \endcode
     ///
-    /// Each pointer needs 4 of the 28 bytes that a function object has, so 7
-    /// pointers leave no room for its members.
+    /// The pointers and the members of the function object have 36 bytes: at
+    /// most 9 pointers, as a stencil in three dimensions needs them, or fewer
+    /// and members of 4 bytes.
     template <typename... Pointers>
     struct zip_ptr
     {
@@ -64,12 +66,20 @@ namespace hpx::tensix::experimental {
 
     namespace detail {
 
-        // The number of the pointers is part of the operation, as the size is.
+        // Each pointer has the address of its first element, so the indices
+        // start at 0. The only argument before the function object is their
+        // number.
+        template <typename F, typename... Pointers>
+        struct function_layout<for_each_element<F, zip_ptr<Pointers...>>>
+        {
+            static constexpr std::size_t before = 1;
+            static constexpr std::uint32_t flag = 1u << 29;
+        };
+
         template <typename F, typename... Pointers>
         struct type_hash<for_each_element<F, zip_ptr<Pointers...>>>
         {
-            static constexpr std::uint32_t value =
-                (hash_type_name<F>() ^ 2) * 16777619u;
+            static constexpr std::uint32_t value = hash_type_name<F>();
         };
     }    // namespace detail
 }    // namespace hpx::tensix::experimental

@@ -122,9 +122,10 @@ tuple of references. The same algorithm then runs on the CPUs too, with ``seq``,
         u.size() - 2, smooth{0.25f});
 
 ``get`` has no namespace, as the tuples of the two sides have different types.
-Each iterator takes 4 of the 28 bytes that a function object has. On several
-cores, the first iterator has to run over all elements of its vector, and the
-others may also reach the elements of the halo, see below.
+There can be 9 iterators, as many as a stencil in three dimensions needs.
+Members of the function object take the place of iterators, one for 4 bytes. On
+several cores, the first iterator has to run over all elements of its vector,
+and the others may also reach the elements of the halo, see below.
 
 Several cores
 =============

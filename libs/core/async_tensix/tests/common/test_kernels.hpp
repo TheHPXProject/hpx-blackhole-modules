@@ -196,6 +196,21 @@ struct heat_plate
     }
 };
 
+// the same for a block: next, the seven points of the stencil, and the factor.
+// As many iterators as possible.
+struct heat_block
+{
+    template <typename Tuple>
+    void operator()(Tuple&& t) const
+    {
+        auto const& middle = get<1>(t);
+        get<0>(t) = middle +
+            get<8>(t) *
+                (get<2>(t) + get<3>(t) + get<4>(t) + get<5>(t) + get<6>(t) +
+                    get<7>(t) - 6.0f * middle);
+    }
+};
+
 // next, middle, left, right
 struct heat_rod
 {
@@ -245,6 +260,12 @@ struct test_program
                 tensix::for_each_element<move_particle, Pointer<particle>>,
                 tensix::for_each_element<heat_plate,
                     tensix::zip_ptr<Pointer<float>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>,
+                        Pointer<float const>>>,
+                tensix::for_each_element<heat_block,
+                    tensix::zip_ptr<Pointer<float>, Pointer<float const>,
+                        Pointer<float const>, Pointer<float const>,
                         Pointer<float const>, Pointer<float const>,
                         Pointer<float const>, Pointer<float const>,
                         Pointer<float const>>>,

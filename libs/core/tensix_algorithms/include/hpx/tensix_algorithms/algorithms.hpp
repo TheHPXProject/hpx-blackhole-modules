@@ -233,8 +233,8 @@ namespace hpx::tensix::experimental { namespace detail {
                     get_block_ptr(ps, block, count)...);
             using pointer = zip_ptr<device_ptr<T>, device_ptr<Ts>...>;
             return make_command(
-                for_each_element<F, pointer>{pointer{pointers}, function}, 0,
-                count, 0);
+                for_each_element<F, pointer>{pointer{pointers}, function},
+                count);
         }
 
         // the address of an element in this block, or in its halo
@@ -306,12 +306,32 @@ namespace hpx::tensix::experimental { namespace detail {
                     "tensix_executor", "the indices must have 31 bits");
             }
 
-            command c{function_operation<G>(),
-                {static_cast<std::uint32_t>(first),
-                    static_cast<std::uint32_t>(count),
-                    static_cast<std::uint32_t>(origin)},
-                command_status::success, {}};
-            std::memcpy(c.arguments + block_arguments, &g, sizeof(G));
+            static_assert(function_layout<G>::before == block_arguments);
+            return add_function(command{function_operation<G>(),
+                                    {static_cast<std::uint32_t>(first),
+                                        static_cast<std::uint32_t>(count),
+                                        static_cast<std::uint32_t>(origin)},
+                                    command_status::success, {}},
+                g);
+        }
+
+        // for zip_ptr, whose elements are in the memory of a core: their number
+        // is small
+        template <typename G>
+        static command make_command(G const& g, std::size_t const count)
+        {
+            static_assert(function_layout<G>::before == 1);
+            return add_function(command{function_operation<G>(),
+                                    {static_cast<std::uint32_t>(count)},
+                                    command_status::success, {}},
+                g);
+        }
+
+        template <typename G>
+        static command add_function(command c, G const& g)
+        {
+            std::memcpy(
+                c.arguments + function_layout<G>::before, &g, sizeof(G));
             return c;
         }
 

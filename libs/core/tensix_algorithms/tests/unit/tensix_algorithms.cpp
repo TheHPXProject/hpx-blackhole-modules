@@ -815,6 +815,93 @@ void test_zip_plate()
     });
 }
 
+// One step on a block of n * n * n points, for all of them: the points of its
+// surface have the factor 0.
+template <typename Policy, typename Iterator, typename OutIterator, typename F>
+void block_step(Policy const& p, Iterator const u, OutIterator const next,
+    Iterator const k, std::ptrdiff_t const n, F&& f)
+{
+    hpx::for_each_n(p,
+        hpx::util::zip_iterator(
+            next, u, u - n * n, u + n * n, u - n, u + n, u - 1, u + 1, k),
+        n * n * n, HPX_FORWARD(F, f));
+}
+
+// As many iterators as possible. With several cores, a core needs a whole plane
+// of points from each of its neighbors, and updates it with the same command.
+void test_zip_block(std::size_t const max_cores)
+{
+    using hpx::execution::experimental::num_cores;
+
+    constexpr std::ptrdiff_t n = 6;
+    constexpr std::ptrdiff_t plane = n * n;
+    constexpr int steps = 6;
+
+    // the lower side is hot, the others are cold
+    std::vector<float> start(n * plane, 20.0f);
+    std::vector<float> factors(n * plane, 0.125f);
+    for (std::ptrdiff_t i = 0; i != n * plane; ++i)
+    {
+        std::ptrdiff_t const at[] = {i / plane, i / n % n, i % n};
+        if (std::any_of(std::begin(at), std::end(at),
+                [](std::ptrdiff_t const x) { return x == 0 || x == n - 1; }))
+        {
+            start[i] = at[0] == 0 ? 100.0f : 0.0f;
+            factors[i] = 0.0f;
+        }
+    }
+
+    // on the CPUs, with room for the planes before and after the block
+    std::vector<float> const outside(plane, 0.0f);
+    std::vector<float> u[2];
+    u[0] = outside;
+    u[0].insert(u[0].end(), start.begin(), start.end());
+    u[0].insert(u[0].end(), outside.begin(), outside.end());
+    u[1] = u[0];
+    std::vector<float> const from = u[0];
+
+    auto const on_cpus = [&](auto const& p) {
+        u[0] = u[1] = from;
+        for (int i = 0; i != steps; ++i)
+        {
+            block_step(p, u[i % 2].cbegin() + plane,
+                u[(i + 1) % 2].begin() + plane, factors.cbegin(), n,
+                heat_block{});
+        }
+        return std::vector<float>(
+            u[steps % 2].begin() + plane, u[steps % 2].end() - plane);
+    };
+    std::vector<float> const expected = on_cpus(hpx::execution::seq);
+    HPX_TEST(expected != start);
+    HPX_TEST(on_cpus(hpx::execution::par) == expected);
+#if defined(HPX_HAVE_DATAPAR)
+    HPX_TEST(on_cpus(hpx::execution::simd) == expected);
+#endif
+
+    for (std::size_t cores = 1; cores <= max_cores; ++cores)
+    {
+        auto const some = policy.with(num_cores(cores));
+        allocator<float> const alloc(some, plane);
+        vector<float> v[2] = {vector<float>(start.begin(), start.end(), alloc),
+            vector<float>(start.begin(), start.end(), alloc)};
+        vector<float> const k(
+            factors.begin(), factors.end(), allocator<float>(some));
+        for (auto& w : v)
+        {
+            tensix::set_outer_halo(w, outside.data(), outside.data());
+            tensix::update_halo(w);
+        }
+
+        for (int i = 0; i != steps; ++i)
+        {
+            auto& to = v[(i + 1) % 2];
+            block_step(some, std::as_const(v[i % 2]).begin(), to.begin(),
+                k.begin(), n, tensix::update_halo_after(to, heat_block{}));
+        }
+        HPX_TEST(to_host(v[steps % 2]) == expected);
+    }
+}
+
 // With several cores, the neighbors of an element may be in the halo.
 void test_zip_rod(std::size_t const max_cores)
 {
@@ -919,6 +1006,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
         test_update_halo_after();
         test_outer_halo();
         test_zip_rod(cores.size());
+        test_zip_block(cores.size());
         test_common_memory();
         survivor = vector<float>(10);
     }
