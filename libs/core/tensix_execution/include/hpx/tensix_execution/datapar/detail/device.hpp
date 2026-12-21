@@ -66,14 +66,12 @@
 #include "ckernel_sfpu_unary_comp.h"
 #include "ckernel_sfpu_unary_max_min.h"
 #include "ckernel_sfpu_where.h"
-#include "llk_lib_math_wrappers.h"
 #include "llk_math_common.h"
 #include "llk_math_eltwise_unary_datacopy.h"
 #include "sfpi.h"
 #endif
 
 #if defined(LLK_TRISC_PACK)
-#include "llk_lib_pack_wrappers.h"
 #include "llk_pack.h"
 #include "llk_pack_common.h"
 #endif
@@ -110,17 +108,19 @@ namespace tensix::experimental::backend {
 #elif defined(LLK_TRISC_MATH)
         _llk_math_pack_sync_init_<dst_sync, true>();
         _llk_math_hw_configure_<true>(f32, f32);
-        _llk_math_eltwise_unary_datacopy_init_wrapper_<DataCopyType::A2D, true,
+        _llk_math_eltwise_unary_datacopy_init_<DataCopyType::A2D, true,
             BroadcastType::NONE, false, PackMode::Default>(
             ckernel::DEFAULT_TENSOR_SHAPE, f32);
         // for reading Dst from the control flow (dst_address below)
         ckernel::configure_dest_access<ckernel::ThreadId::MathThreadId>(
             DataFormat::Float32);
 #elif defined(LLK_TRISC_PACK)
-        _llk_pack_hw_configure_wrapper_<true, PackMode::Default>(
+        _llk_pack_hw_configure_<true, PackMode::Default>(
             f32, f32, TENSIX_SIMD_PACK_TILE_SIZE);
-        _llk_pack_init_wrapper_<PackMode::Default, false>(f32);
-        _llk_pack_dest_init_wrapper_<dst_sync, true, PackMode::Default>();
+        // skips the strides, which the line above has set
+        _llk_pack_init_<PackMode::Default, false, false, true>(
+            f32, ckernel::FACE_R_DIM, ckernel::TILE_C_DIM, 4, 1, false);
+        _llk_pack_dest_init_<dst_sync, true>();
 #endif
     }
 
