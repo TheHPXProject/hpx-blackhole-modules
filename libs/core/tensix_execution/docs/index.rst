@@ -21,10 +21,11 @@ written with it.
 of |hpx|_. A Tensix program compiles it three times, once for each compute
 processor of the core (unpack, math, pack, selected by ``LLK_TRISC_UNPACK``,
 ``LLK_TRISC_MATH`` and ``LLK_TRISC_PACK`` with ``TENSIX_SIMD_DEVICE``), with
-Tenstorrent's low-level kernels (tt-llk) and SFPI. Each processor does its
-part of every operation: the unpacker loads a tile into the register file, the
-SFPU computes, the packer stores it. Without ``TENSIX_SIMD_DEVICE`` a model of
-the same operations runs on the CPU, for tests.
+Tenstorrent's kernels: tt-llk for the data movement and tt-metal's SFPU
+kernels, those of its compute kernel API, for the arithmetic. Each processor
+does its part of every operation: the unpacker loads a tile into the register
+file, the SFPU computes, the packer stores it. Without ``TENSIX_SIMD_DEVICE``
+a model of the same operations runs on the CPU, for tests.
 
 Only ``float`` is implemented. The control flow must not depend on the values
 of the lanes, as only the math processor sees them. Tiles are loaded and

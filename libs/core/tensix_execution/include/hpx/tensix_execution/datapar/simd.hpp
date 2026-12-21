@@ -310,7 +310,9 @@ namespace tensix::experimental {
 
         TENSIX_SIMD_INLINE simd_mask operator!() const noexcept
         {
-            return make(op::lnot, *this, *this);
+            simd_mask r{uninitialized_tag{}};
+            backend::unary(op::lnot, r.s_.get(), s_.get());
+            return r;
         }
         friend TENSIX_SIMD_INLINE simd_mask operator&&(
             simd_mask const& x, simd_mask const& y) noexcept
@@ -822,8 +824,10 @@ namespace tensix::experimental {
     }
 
     ///////////////////////////////////////////////////////////////////////////
-    // reductions of masks: all EXPENSIVE (an SFPU reduction over 32 rows, then
-    // TRISC1 reads one value and sends it to the other two)
+    // Reductions of masks: all EXPENSIVE. The SFPU reduces a copy of the tile,
+    // which needs one more slot of Dst while it runs, then TRISC1 reads the
+    // value and sends it to the other two. find_first_set and find_last_set:
+    // TRISC1 reads the lanes one by one.
     template <typename T>
     TENSIX_SIMD_INLINE int popcount(
         simd_mask<T, simd_abi::tile> const& m) noexcept
@@ -1005,7 +1009,7 @@ namespace tensix::experimental {
         if constexpr (std::is_same_v<Op, std::plus<>> ||
             std::is_same_v<Op, std::plus<T>>)
         {
-            // an SFPU reduction of the 32 rows, then 32 values on TRISC1
+            // the SFPU reduces a copy of the tile to one value
             return backend::reduce_sum(x.native());
         }
         else

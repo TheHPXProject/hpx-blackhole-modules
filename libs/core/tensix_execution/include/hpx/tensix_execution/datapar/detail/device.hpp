@@ -4,10 +4,17 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// The Tensix backend of tensix::experimental::simd, built on
-// Tenstorrent's low-level kernels (tt-llk) and SFPI. Compiled once for each
-// of the three compute processors; each implements its part of an operation
-// and ignores the rest.
+// The Tensix backend of tensix::experimental::simd, built on Tenstorrent's
+// kernels: tt-llk for the data movement, tt-metal's SFPU kernels (llk_api)
+// for the arithmetic. Compiled once for each of the three compute processors;
+// each implements its part of an operation and ignores the rest.
+//
+// The arithmetic calls the kernels of tt-metal's compute kernel API
+// (api/compute/), with the arguments that API gives them, through the macros
+// it uses itself (SFPU_BINARY_CALL and the others). The API's own headers
+// need a tt-metal program around them (its circular buffers, DPRINT, the NoC),
+// which a Tensix program of HPX doesn't have. The comments name the function
+// of the API.
 //
 // Data formats: float in L1, FP32 in Dst (is_fp32_dest_acc_en), unpacked
 // directly into Dst (unpack_to_dest) and packed from it: no FPU involved,
@@ -17,8 +24,11 @@
 
 #include <hpx/tensix_execution/datapar/detail/dst_slots.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 
 #include "ckernel.h"
 #include "ckernel_defs.h"
@@ -32,13 +42,31 @@
 #endif
 
 #if defined(LLK_TRISC_MATH)
+// first: they declare functions that the headers of the kernels define
+#include "llk_math_eltwise_binary_sfpu_macros.h"
+#include "llk_math_eltwise_ternary_sfpu_macros.h"
+#include "llk_math_eltwise_unary_sfpu_macros.h"
+
+#include "ckernel_dest.h"
 #include "ckernel_sfpu.h"
-#include "ckernel_sfpu_recip.h"
+#include "ckernel_sfpu_abs.h"
+#include "ckernel_sfpu_addcmul.h"
+#include "ckernel_sfpu_binary.h"
+#include "ckernel_sfpu_binary_comp.h"
+#include "ckernel_sfpu_binary_max_min.h"
+#include "ckernel_sfpu_binop_with_unary.h"
+#include "ckernel_sfpu_copy_dest_values.h"
+#include "ckernel_sfpu_fill.h"
+#include "ckernel_sfpu_logical_not.h"
+#include "ckernel_sfpu_negative.h"
+#include "ckernel_sfpu_rdiv.h"
+#include "ckernel_sfpu_reduce.h"
 #include "ckernel_sfpu_sqrt.h"
+#include "ckernel_sfpu_unary_comp.h"
+#include "ckernel_sfpu_unary_max_min.h"
+#include "ckernel_sfpu_where.h"
 #include "llk_lib_math_wrappers.h"
 #include "llk_math_common.h"
-#include "llk_math_eltwise_binary_sfpu.h"
-#include "llk_math_eltwise_ternary_sfpu_params.h"
 #include "llk_math_eltwise_unary_datacopy.h"
 #include "sfpi.h"
 #endif
@@ -68,19 +96,6 @@ namespace tensix::experimental::backend {
     inline constexpr std::uint32_t f32 =
         static_cast<std::uint32_t>(DataFormat::Float32);
 
-    // L1 address of a mailbox that TRISC1 uses to give values from Dst to
-    // the other two (see lane_get). Placeholder: would come from the memory
-    // map of the firmware.
-    inline constexpr std::uintptr_t mailbox_address = 0x16000;
-
-    struct mailbox
-    {
-        std::uint32_t volatile seq;
-        float volatile value;
-    };
-
-    inline constinit std::uint32_t mailbox_seq = 0;
-
     ///////////////////////////////////////////////////////////////////////////
     // once per kernel, on each processor
     inline void init() noexcept
@@ -97,9 +112,9 @@ namespace tensix::experimental::backend {
         _llk_math_eltwise_unary_datacopy_init_wrapper_<DataCopyType::A2D, true,
             BroadcastType::NONE, false, PackMode::Default>(
             ckernel::DEFAULT_TENSOR_SHAPE, f32);
-        ckernel::sfpu::_init_sfpu_config_reg();
-        // the constant that division (sfpu_reciprocal_iter) needs
-        ckernel::sfpu::sfpu_reciprocal_init<false>();
+        // for reading Dst from the control flow (dst_address below)
+        ckernel::configure_dest_access<ckernel::ThreadId::MathThreadId>(
+            DataFormat::Float32);
 #elif defined(LLK_TRISC_PACK)
         _llk_pack_hw_configure_wrapper_<true, PackMode::Default>(
             f32, f32, TENSIX_SIMD_PACK_TILE_SIZE);
@@ -185,331 +200,467 @@ namespace tensix::experimental::backend {
     }
 
     ///////////////////////////////////////////////////////////////////////////
-    // the SFPU: one pass over a tile is 4 faces x 8 rows of 32 lanes; LLK's
-    // ternary dispatcher iterates the faces and advances the Dst address
+    // The SFPU. The kernels keep state between their initialization and their
+    // call (constants, replay buffers), and the next kernel overwrites it:
+    // every operation initializes its kernel first. The kernels for one tile
+    // and those for a tile and a scalar work in place: the tile is copied
+    // first if the result has a slot of its own.
 #if defined(LLK_TRISC_MATH)
-    // SFPI addresses a tile in Dst in steps of 32 rows (see tt-metal's
-    // ckernel_sfpu_binary.h)
-    inline constexpr std::uint32_t rows = 32;
+    inline constexpr bool approximate = false;
+    inline constexpr bool fp32 = true;
+    inline constexpr int iterations = 8;    // for each of the four faces
+    inline constexpr int tile_iterations = 32;
 
-    sfpi_inline sfpi::vFloat eval(op o, sfpi::vFloat a, sfpi::vFloat b)
+// initialization without and with a function of the kernel
+#define TENSIX_SIMD_UNARY_INIT(name)                                           \
+    ckernel::llk_math_eltwise_unary_sfpu_init<::SfpuType::name, fp32>()
+
+#define TENSIX_SIMD_UNARY(fn, templates, slot, ...)                            \
+    SFPU_UNARY_CALL(dst_sync, fp32, fn, templates, slot,                       \
+        ckernel::VectorMode::RC, ##__VA_ARGS__)
+
+#define TENSIX_SIMD_BINARY_TILES(fn, templates, a, b, r)                       \
+    SFPU_BINARY_CALL(                                                          \
+        dst_sync, fp32, fn, templates, a, b, r, ckernel::VectorMode::RC)
+
+    // copy_dest_values
+    inline void copy_tile(std::uint32_t r, std::uint32_t a) noexcept
     {
-        sfpi::vFloat r = 0.0f;
-        switch (o)
-        {
-        case op::add:
-            r = a + b;
-            break;
-        case op::sub:
-            r = a - b;
-            break;
-        case op::mul:
-            r = a * b;
-            break;
-        case op::div:
-            r = a * ckernel::sfpu::sfpu_reciprocal_iter<2>(b);
-            break;
-        case op::min:
-            r = sfpi::min(a, b);
-            break;
-        case op::max:
-            r = sfpi::max(a, b);
-            break;
-        case op::lt:
-            v_if(a < b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::le:
-            v_if(a <= b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::gt:
-            v_if(a > b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::ge:
-            v_if(a >= b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::eq:
-            v_if(a == b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::ne:
-            v_if(a != b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::land:
-            r = a * b;
-            break;
-        case op::lor:
-            r = sfpi::max(a, b);
-            break;
-        case op::lxor:
-            v_if(a != b)
-            {
-                r = 1.0f;
-            }
-            v_endif;
-            break;
-        case op::neg:
-            r = -a;
-            break;
-        case op::abs:
-            r = sfpi::abs(a);
-            break;
-        case op::sqrt:
-            r = ckernel::sfpu::_calculate_sqrt_body_<false>(a);
-            break;
-        case op::lnot:
-            r = 1.0f - a;
-            break;
-        case op::copy:
-            r = a;
-            break;
-        }
-        return r;
+        if (r == a)
+            return;
+        SFPU_BINARY_INIT_FN_NO_ARGS(
+            unused, ckernel::sfpu::copy_dest_value_init);
+        TENSIX_SIMD_BINARY_TILES(copy_dest_value,
+            (DataFormat::Float32, approximate, iterations), a, r, 0);
     }
 
-    template <typename F>
-    inline void sfpu_pass(F&& f, std::uint32_t a, std::uint32_t b,
-        std::uint32_t c, std::uint32_t out) noexcept
+    // add_binary_tile, sub_binary_tile
+    template <ckernel::BinaryOp Op>
+    inline void add_sub_tiles(
+        std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
-        _llk_math_eltwise_ternary_sfpu_params_(f, a, b, c, out);
+        SFPU_BINARY_INIT_FN(
+            unused, ckernel::sfpu::sfpu_binary_init, (approximate, Op));
+        TENSIX_SIMD_BINARY_TILES(calculate_sfpu_binary,
+            (approximate, Op, iterations, fp32), a, b, r);
+    }
+
+    // mul_binary_tile
+    inline void mul_tiles(
+        std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
+    {
+        constexpr auto mul = ckernel::BinaryOp::MUL;
+        SFPU_BINARY_INIT_FN(
+            unused, ckernel::sfpu::sfpu_binary_init, (approximate, mul));
+        TENSIX_SIMD_BINARY_TILES(calculate_sfpu_binary_mul,
+            (approximate, mul, iterations, fp32), a, b, r);
+    }
+
+    // div_binary_tile
+    inline void div_tiles(
+        std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
+    {
+        constexpr auto div = ckernel::BinaryOp::DIV;
+        SFPU_BINARY_INIT_FN(
+            unused, ckernel::sfpu::sfpu_binary_init, (approximate, div));
+        TENSIX_SIMD_BINARY_TILES(calculate_sfpu_binary_div,
+            (approximate, div, iterations, fp32), a, b, r);
+    }
+
+    // binary_max_tile, binary_min_tile
+    template <bool IsMax>
+    inline void max_min_tiles(
+        std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
+    {
+        SFPU_BINARY_INIT_FN(max, ckernel::sfpu::binary_max_min_init, (IsMax));
+        TENSIX_SIMD_BINARY_TILES(
+            calculate_binary_max_min, (IsMax, iterations), a, b, r);
+    }
+
+    // eq_binary_tile, ne_binary_tile, lt_binary_tile, ...: 1 or 0
+    template <::SfpuType Op>
+    inline void compare_tiles(
+        std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
+    {
+        ckernel::llk_math_eltwise_binary_sfpu_init<Op>();
+        TENSIX_SIMD_BINARY_TILES(
+            calculate_binary_comp_fp32, (approximate, iterations, Op), a, b, r);
+    }
+
+    // add_unary_tile, sub_unary_tile, mul_unary_tile, rsub_unary_tile
+    template <int Op>
+    inline void scalar_arithmetic(std::uint32_t r, float s) noexcept
+    {
+        TENSIX_SIMD_UNARY_INIT(unused);
+        TENSIX_SIMD_UNARY(calculate_binop_with_scalar,
+            (approximate, Op, iterations, fp32), r,
+            std::bit_cast<std::uint32_t>(s));
+    }
+
+    // unary_max_tile, unary_min_tile
+    template <bool IsMax>
+    inline void scalar_max_min(std::uint32_t r, float s) noexcept
+    {
+        SFPU_UNARY_INIT_FN(
+            unary_max, ckernel::sfpu::unary_max_min_init, (IsMax));
+        TENSIX_SIMD_UNARY(calculate_unary_max_min,
+            (IsMax, approximate, iterations), r,
+            std::bit_cast<std::uint32_t>(s));
+    }
+
+    // sfpu_reduce: reduces the tile in place, the result is element 0
+    template <ckernel::PoolType Pool>
+    inline void reduce_tile(std::uint32_t s) noexcept
+    {
+        SFPU_UNARY_INIT_FN_ARGS(reduce, ckernel::sfpu::init_reduce,
+            (Pool, DataFormat::Float32, fp32), 1);
+        SFPU_UNARY_CALL(dst_sync, fp32, calculate_reduce,
+            (Pool, ckernel::ReduceDim::REDUCE_COL, DataFormat::Float32, fp32),
+            s, ckernel::VectorMode::RC_custom, 1, 1);
+        SFPU_UNARY_CALL(dst_sync, fp32, calculate_reduce,
+            (Pool, ckernel::ReduceDim::REDUCE_ROW, DataFormat::Float32, fp32),
+            s, ckernel::VectorMode::RC_custom, 1, 1);
     }
 #endif
 
+    // fill_tile
     inline void fill(
         [[maybe_unused]] std::uint32_t s, [[maybe_unused]] float v) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [v](std::uint32_t, std::uint32_t, std::uint32_t,
-                std::uint32_t out) {
-                sfpi::vFloat const c = v;
-#pragma GCC unroll 8
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::dst_reg[out * rows] = c;
-                    sfpi::dst_reg++;
-                }
-            },
-            s, s, s, s);
+        TENSIX_SIMD_UNARY_INIT(fill);
+        TENSIX_SIMD_UNARY(_calculate_fill_, (approximate, iterations), s, v);
 #endif
     }
 
-    inline void unary([[maybe_unused]] op o, [[maybe_unused]] std::uint32_t r,
+    // no kernel for the operation: a compile-time error if a call remains
+    [[gnu::error("the tile pack has no kernel for this operation")]] void
+    unsupported_operation() noexcept;
+
+    // The operation is a constant in every call, and only its kernel is wanted
+    // in the program: the functions with a switch over it are always inlined.
+    [[gnu::always_inline]] inline void unary([[maybe_unused]] op o,
+        [[maybe_unused]] std::uint32_t r,
         [[maybe_unused]] std::uint32_t a) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [o](std::uint32_t a, std::uint32_t, std::uint32_t,
-                std::uint32_t out) {
-#pragma GCC unroll 0
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::vFloat const x = sfpi::dst_reg[a * rows];
-                    sfpi::dst_reg[out * rows] = eval(o, x, x);
-                    sfpi::dst_reg++;
-                }
-            },
-            a, a, a, r);
+        copy_tile(r, a);
+        switch (o)
+        {
+        case op::neg:    // negative_tile
+            TENSIX_SIMD_UNARY_INIT(negative);
+            TENSIX_SIMD_UNARY(
+                _calculate_negative_, (approximate, iterations), r);
+            break;
+        case op::abs:    // abs_tile
+            TENSIX_SIMD_UNARY_INIT(abs);
+            TENSIX_SIMD_UNARY(
+                calculate_abs, (approximate, iterations, fp32), r);
+            break;
+        case op::sqrt:    // sqrt_tile
+            SFPU_UNARY_INIT_FN(sqrt, ckernel::sfpu::sqrt_init, (approximate));
+            TENSIX_SIMD_UNARY(
+                calculate_sqrt, (approximate, iterations, fp32, false), r);
+            break;
+        case op::lnot:    // logical_not_tile
+            TENSIX_SIMD_UNARY_INIT(logical_not_unary);
+            TENSIX_SIMD_UNARY(calculate_logical_not,
+                (approximate, InstrModLoadStore::DEFAULT, iterations), r);
+            break;
+        case op::copy:
+            break;
+        default:
+            unsupported_operation();    // not an operation on one tile
+        }
 #endif
     }
 
-    inline void binary([[maybe_unused]] op o, [[maybe_unused]] std::uint32_t r,
-        [[maybe_unused]] std::uint32_t a,
+    [[gnu::always_inline]] inline void binary([[maybe_unused]] op o,
+        [[maybe_unused]] std::uint32_t r, [[maybe_unused]] std::uint32_t a,
         [[maybe_unused]] std::uint32_t b) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [o](std::uint32_t a, std::uint32_t b, std::uint32_t,
-                std::uint32_t out) {
-#pragma GCC unroll 0
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::vFloat const x = sfpi::dst_reg[a * rows];
-                    sfpi::vFloat const y = sfpi::dst_reg[b * rows];
-                    sfpi::dst_reg[out * rows] = eval(o, x, y);
-                    sfpi::dst_reg++;
-                }
-            },
-            a, b, b, r);
+        switch (o)
+        {
+        case op::add:
+            add_sub_tiles<ckernel::BinaryOp::ADD>(r, a, b);
+            break;
+        case op::sub:
+            add_sub_tiles<ckernel::BinaryOp::SUB>(r, a, b);
+            break;
+        case op::mul:
+        case op::land:    // masks are 0 or 1
+            mul_tiles(r, a, b);
+            break;
+        case op::div:
+            div_tiles(r, a, b);
+            break;
+        case op::min:
+            max_min_tiles<false>(r, a, b);
+            break;
+        case op::max:
+        case op::lor:
+            max_min_tiles<true>(r, a, b);
+            break;
+        case op::lt:
+            compare_tiles<::SfpuType::lt>(r, a, b);
+            break;
+        case op::le:
+            compare_tiles<::SfpuType::le>(r, a, b);
+            break;
+        case op::gt:
+            compare_tiles<::SfpuType::gt>(r, a, b);
+            break;
+        case op::ge:
+            compare_tiles<::SfpuType::ge>(r, a, b);
+            break;
+        case op::eq:
+            compare_tiles<::SfpuType::eq>(r, a, b);
+            break;
+        case op::ne:
+        case op::lxor:
+            compare_tiles<::SfpuType::ne>(r, a, b);
+            break;
+        default:
+            unsupported_operation();    // not an operation on two tiles
+        }
 #endif
     }
 
-    inline void binary_scalar([[maybe_unused]] op o,
+    // a op s, or s op a if reversed
+    [[gnu::always_inline]] inline void binary_scalar([[maybe_unused]] op o,
         [[maybe_unused]] std::uint32_t r, [[maybe_unused]] std::uint32_t a,
         [[maybe_unused]] float s, [[maybe_unused]] bool reversed) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [o, s, reversed](std::uint32_t a, std::uint32_t, std::uint32_t,
-                std::uint32_t out) {
-                sfpi::vFloat const c = s;
-#pragma GCC unroll 0
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::vFloat const x = sfpi::dst_reg[a * rows];
-                    sfpi::dst_reg[out * rows] =
-                        reversed ? eval(o, c, x) : eval(o, x, c);
-                    sfpi::dst_reg++;
-                }
-            },
-            a, a, a, r);
+        copy_tile(r, a);
+
+// unary_eq_tile, unary_ne_tile, unary_lt_tile, ...: 1 or 0
+#define TENSIX_SIMD_COMPARE_SCALAR(name)                                       \
+    TENSIX_SIMD_UNARY_INIT(name);                                              \
+    TENSIX_SIMD_UNARY(calculate_##name, (approximate, iterations), r,          \
+        std::bit_cast<std::uint32_t>(s))
+
+        if (reversed)    // s < a is a > s
+        {
+            o = o == op::lt ? op::gt :
+                o == op::gt ? op::lt :
+                o == op::le ? op::ge :
+                o == op::ge ? op::le :
+                              o;
+        }
+        switch (o)
+        {
+        case op::add:
+            scalar_arithmetic<ckernel::sfpu::ADD>(r, s);
+            break;
+        case op::sub:
+            if (reversed)
+                scalar_arithmetic<ckernel::sfpu::RSUB>(r, s);
+            else
+                scalar_arithmetic<ckernel::sfpu::SUB>(r, s);
+            break;
+        case op::mul:
+            scalar_arithmetic<ckernel::sfpu::MUL>(r, s);
+            break;
+        case op::div:
+            if (reversed)    // rdiv_tile
+            {
+                SFPU_UNARY_INIT_FN(
+                    rdiv, ckernel::sfpu::rdiv_init, (approximate));
+                TENSIX_SIMD_UNARY(calculate_rdiv,
+                    (approximate, fp32, ckernel::RoundingMode::None,
+                        iterations),
+                    r, std::bit_cast<std::uint32_t>(s));
+            }
+            else
+            {
+                // div_unary_tile, which takes the reciprocal
+                scalar_arithmetic<ckernel::sfpu::DIV>(r, 1.0f / s);
+            }
+            break;
+        case op::min:
+            scalar_max_min<false>(r, s);
+            break;
+        case op::max:
+            scalar_max_min<true>(r, s);
+            break;
+        case op::lt:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_lt);
+            break;
+        case op::le:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_le);
+            break;
+        case op::gt:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_gt);
+            break;
+        case op::ge:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_ge);
+            break;
+        case op::eq:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_eq);
+            break;
+        case op::ne:
+            TENSIX_SIMD_COMPARE_SCALAR(unary_ne);
+            break;
+        default:
+            unsupported_operation();    // not an operation on a tile and a scalar
+        }
+#undef TENSIX_SIMD_COMPARE_SCALAR
 #endif
     }
 
+    // where_tile: m ? t : f
     inline void select([[maybe_unused]] std::uint32_t r,
         [[maybe_unused]] std::uint32_t m, [[maybe_unused]] std::uint32_t t,
         [[maybe_unused]] std::uint32_t f) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [](std::uint32_t m, std::uint32_t t, std::uint32_t f,
-                std::uint32_t out) {
-#pragma GCC unroll 0
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::vFloat const msk = sfpi::dst_reg[m * rows];
-                    sfpi::vFloat v = sfpi::dst_reg[f * rows];
-                    v_if(msk != 0.0f)
-                    {
-                        v = sfpi::dst_reg[t * rows];
-                    }
-                    v_endif;
-                    sfpi::dst_reg[out * rows] = v;
-                    sfpi::dst_reg++;
-                }
-            },
-            m, t, f, r);
+        SFPU_TERNARY_INIT_FN(where, ckernel::sfpu::_init_where_, (approximate));
+        SFPU_TERNARY_CALL(dst_sync, fp32, _calculate_where_,
+            (approximate, DataFormat::Float32, tile_iterations), m, t, f, r,
+            ckernel::VectorMode::None);
 #endif
     }
 
+    // addcmul_tile: c + 1 * a * b (mac_tile has fixed slots)
     inline void fma([[maybe_unused]] std::uint32_t r,
         [[maybe_unused]] std::uint32_t a, [[maybe_unused]] std::uint32_t b,
         [[maybe_unused]] std::uint32_t c) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        sfpu_pass(
-            [](std::uint32_t a, std::uint32_t b, std::uint32_t c,
-                std::uint32_t out) {
-#pragma GCC unroll 0
-                for (int d = 0; d < 8; ++d)
-                {
-                    sfpi::vFloat const x = sfpi::dst_reg[a * rows];
-                    sfpi::vFloat const y = sfpi::dst_reg[b * rows];
-                    sfpi::vFloat const z = sfpi::dst_reg[c * rows];
-                    sfpi::dst_reg[out * rows] = x * y + z;    // SFPMAD
-                    sfpi::dst_reg++;
-                }
-            },
-            a, b, c, r);
+        SFPU_TERNARY_INIT(addcmul);
+        SFPU_TERNARY_CALL(dst_sync, fp32, calculate_addcmul,
+            (approximate, fp32, DataFormat::Float32, tile_iterations), c, a, b,
+            r, ckernel::VectorMode::None, std::bit_cast<std::uint32_t>(1.0f));
 #endif
     }
 
-    ///////////////////////////////////////////////////////////////////////////
-    // values from Dst into the control flow: TRISC1 reads Dst (mapped into
-    // its address space at 0xffbd8000 on Blackhole, see chapter 13), and
-    // gives the value to TRISC0 and TRISC2 through a mailbox in L1. The lane
-    // to address mapping of a tile in FP32 mode is not worked out here.
-    inline float broadcast_from_math([[maybe_unused]] float v) noexcept
-    {
-        auto* mb = reinterpret_cast<mailbox*>(mailbox_address);
-        ++mailbox_seq;
 #if defined(LLK_TRISC_MATH)
-        mb->value = v;
-        mb->seq = mailbox_seq;    // (a fence is needed here on the device)
+#undef TENSIX_SIMD_UNARY_INIT
+#undef TENSIX_SIMD_UNARY
+#undef TENSIX_SIMD_BINARY_TILES
+#endif
+
+    ///////////////////////////////////////////////////////////////////////////
+    // values from Dst into the control flow: TRISC1 reads Dst, which is mapped
+    // into its address space, and gives the value to TRISC0 and TRISC2 through
+    // the mailboxes between the processors (reading one waits for the value)
+    inline std::uint32_t broadcast_from_math(
+        [[maybe_unused]] std::uint32_t v) noexcept
+    {
+#if defined(LLK_TRISC_MATH)
+        ckernel::mailbox_write(ckernel::ThreadId::UnpackThreadId, v);
+        ckernel::mailbox_write(ckernel::ThreadId::PackThreadId, v);
         return v;
 #else
-        while (mb->seq != mailbox_seq)
-        {
-        }
-        return mb->value;
+        return ckernel::mailbox_read(ckernel::ThreadId::MathThreadId);
 #endif
     }
+
+#if defined(LLK_TRISC_MATH)
+    // The elements of a tile in Dst, in the order that they have in L1 (see
+    // tt-llk's dbg_copy_dest_tile), after the instructions given so far have
+    // finished. With SyncHalf the slots are those of the half that the open
+    // section uses.
+    inline float volatile* dst_address(std::uint32_t s) noexcept
+    {
+        ckernel::tensix_sync();
+        std::uint32_t const first_slot =
+            ckernel::dest_offset_id != 0 ? detail::dst_slots : 0;
+        return reinterpret_cast<float volatile*>(RISCV_DEST_START_ADDR) +
+            (first_slot + s) * 1024;
+    }
+#endif
 
     inline float lane_get([[maybe_unused]] std::uint32_t s,
         [[maybe_unused]] std::size_t i) noexcept
     {
-        float v = 0.0f;
+        std::uint32_t v = 0;
 #if defined(LLK_TRISC_MATH)
-        // wait for the SFPU to finish writing Dst, then read
-        TTI_STALLWAIT(ckernel::p_stall::STALL_CFG, ckernel::p_stall::SFPU1);
-        auto const* dst = reinterpret_cast<float const volatile*>(0xffbd8000);
-        v = dst[s * 1024 + i];
+        v = std::bit_cast<std::uint32_t>(float(dst_address(s)[i]));
 #endif
-        return broadcast_from_math(v);
+        return std::bit_cast<float>(broadcast_from_math(v));
     }
 
     inline void lane_set([[maybe_unused]] std::uint32_t s,
         [[maybe_unused]] std::size_t i, [[maybe_unused]] float v) noexcept
     {
 #if defined(LLK_TRISC_MATH)
-        auto* dst = reinterpret_cast<float volatile*>(0xffbd8000);
-        dst[s * 1024 + i] = v;
+        dst_address(s)[i] = v;
+        ckernel::tensix_sync();    // before the next instruction reads it
 #endif
     }
 
-    // Reductions: lane by lane on TRISC1 in this prototype (1,024 reads of
-    // Dst). An SFPU reduction (tt-metal's ckernel_sfpu_reduce.h) would first
-    // reduce the 32 rows to one.
-    template <typename F>
-    inline float reduce_impl(
-        [[maybe_unused]] std::uint32_t s, [[maybe_unused]] F f) noexcept
-    {
-        float r = 0.0f;
+    // Reductions: the SFPU reduces a copy of the tile, which needs a slot
+    // while it runs. Out of line: the kernels take 2 to 3 KB.
 #if defined(LLK_TRISC_MATH)
-        TTI_STALLWAIT(ckernel::p_stall::STALL_CFG, ckernel::p_stall::SFPU1);
-        auto const* dst = reinterpret_cast<float const volatile*>(0xffbd8000);
-        r = dst[s * 1024];
-        for (std::uint32_t i = 1; i != 1024; ++i)
-            r = f(r, dst[s * 1024 + i]);
+#define TENSIX_SIMD_REDUCE_TILE(pool, slot)                                    \
+    reduce_tile<ckernel::PoolType::pool>(slot)
+#define TENSIX_SIMD_COPY_TILE(to, from) copy_tile(to, from)
+#else
+#define TENSIX_SIMD_REDUCE_TILE(pool, slot) static_cast<void>(slot)
+#define TENSIX_SIMD_COPY_TILE(to, from) static_cast<void>(from)
 #endif
-        return broadcast_from_math(r);
-    }
-    inline float reduce_sum(std::uint32_t s) noexcept
+
+    __attribute__((noinline)) inline float reduce_sum(std::uint32_t s) noexcept
     {
-        return reduce_impl(s, [](float a, float b) { return a + b; });
+        std::uint32_t const copy = acquire();
+        TENSIX_SIMD_COPY_TILE(copy, s);
+        TENSIX_SIMD_REDUCE_TILE(SUM, copy);
+        float const r = lane_get(copy, 0);
+        release(copy);
+        return r;
     }
-    inline float reduce_min(std::uint32_t s) noexcept
+    __attribute__((noinline)) inline float reduce_min(std::uint32_t s) noexcept
     {
-        return reduce_impl(s, [](float a, float b) { return b < a ? b : a; });
+        std::uint32_t const copy = acquire();
+        TENSIX_SIMD_COPY_TILE(copy, s);
+        TENSIX_SIMD_REDUCE_TILE(MIN, copy);
+        float const r = lane_get(copy, 0);
+        release(copy);
+        return r;
     }
-    inline float reduce_max(std::uint32_t s) noexcept
+    __attribute__((noinline)) inline float reduce_max(std::uint32_t s) noexcept
     {
-        return reduce_impl(s, [](float a, float b) { return a < b ? b : a; });
+        std::uint32_t const copy = acquire();
+        TENSIX_SIMD_COPY_TILE(copy, s);
+        TENSIX_SIMD_REDUCE_TILE(MAX, copy);
+        float const r = lane_get(copy, 0);
+        release(copy);
+        return r;
     }
-    inline int find_first_set(std::uint32_t s) noexcept
+#undef TENSIX_SIMD_REDUCE_TILE
+#undef TENSIX_SIMD_COPY_TILE
+
+    // the first and the last lane of a mask that is set (lanes are 0 or 1),
+    // -1 if there is none
+    inline int find_first_set([[maybe_unused]] std::uint32_t s) noexcept
     {
-        for (std::size_t i = 0; i != 1024; ++i)
-            if (lane_get(s, i) > 0.5f)    // mask lanes are 0 or 1
-                return static_cast<int>(i);
-        return -1;
+        int r = -1;
+#if defined(LLK_TRISC_MATH)
+        float const volatile* const first = dst_address(s);
+        float const volatile* const last = first + 1024;
+        auto const it = std::find_if(
+            first, last, [](float const volatile& v) { return v > 0.5f; });
+        if (it != last)
+            r = static_cast<int>(it - first);
+#endif
+        return static_cast<int>(
+            broadcast_from_math(static_cast<std::uint32_t>(r)));
     }
-    inline int find_last_set(std::uint32_t s) noexcept
+    inline int find_last_set([[maybe_unused]] std::uint32_t s) noexcept
     {
-        for (std::size_t i = 1024; i-- != 0;)
-            if (lane_get(s, i) > 0.5f)    // mask lanes are 0 or 1
-                return static_cast<int>(i);
-        return -1;
+        int r = -1;
+#if defined(LLK_TRISC_MATH)
+        float const volatile* const first = dst_address(s);
+        auto const rfirst = std::make_reverse_iterator(first + 1024);
+        auto const rlast = std::make_reverse_iterator(first);
+        auto const it = std::find_if(
+            rfirst, rlast, [](float const volatile& v) { return v > 0.5f; });
+        r = static_cast<int>(rlast - it) - 1;
+#endif
+        return static_cast<int>(
+            broadcast_from_math(static_cast<std::uint32_t>(r)));
     }
 }    // namespace tensix::experimental::backend
