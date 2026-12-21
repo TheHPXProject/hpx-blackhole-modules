@@ -1,0 +1,56 @@
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Runs the datapar loops of the module tensix_algorithms and the tile pack of
+# tensix_execution as kernels on a Tensix core, in Tenstorrent's simulator, with
+# the test harness of tt-llk. No card is needed, and HPX isn't built: the headers
+# don't use it. See libs/core/tensix_algorithms/tests/kernels.
+
+name: Linux CI (Tensix kernels, simulated)
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux_tensix_kernels.yml
+      - libs/core/tensix_algorithms/**
+      - libs/core/tensix_execution/**
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  kernels:
+    # for the simulator; the harness brings the compiler it is made for
+    runs-on: ubuntu-latest
+    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.4.0-ttsim-1.19.0
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      # least_duration below deals the tests out in turn, as no durations are
+      # stored: the long ones, those with 32 tiles, go to all groups
+      matrix:
+        group: [1, 2, 3]
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install Python and wget
+      shell: bash
+      run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3-venv wget
+    - name: Run the kernels
+      shell: bash
+      run: |
+          libs/core/tensix_algorithms/tests/kernels/run_kernels.sh \
+              "$RUNNER_TEMP/tt-llk" \
+              -n 4 --dist=worksteal -q --durations=10 \
+              --splits 3 --group ${{ matrix.group }} \
+              --splitting-algorithm least_duration

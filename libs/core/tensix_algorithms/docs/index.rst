@@ -248,6 +248,20 @@ The unit tests ``datapar_*`` check the loops against |hpx|_'s algorithms with th
 CPU model of the tile pack. The global header of the module leaves these headers
 out.
 
+The kernels in ``tests/kernels`` run the loops and the operations of the tile pack
+on a Tensix core in Tenstorrent's simulator, with the test harness of
+`tt-llk <https://github.com/tenstorrent/tt-metal/tree/main/tt_metal/tt-llk>`_. They
+don't need |hpx|_ to be built:
+
+.. code-block:: shell-session
+
+    $ TTSIM_ROOT=<directory of libttsim_bh.so> \
+          libs/core/tensix_algorithms/tests/kernels/run_kernels.sh ~/tt-llk -n 8
+
+The first run downloads the harness, its compiler and its Python packages to the
+given directory, about 1.5 GB. The arguments after it go to ``pytest``; for
+instance ``-k reduce`` selects kernels.
+
 Example
 =======
 
