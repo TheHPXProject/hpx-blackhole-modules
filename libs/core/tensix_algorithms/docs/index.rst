@@ -225,6 +225,25 @@ store it as often as a section of the register file can hold stores
 (``datapar/copy.hpp``) are ``transform`` without a calculation, so they need both
 ranges aligned for a tile at the same element as well.
 
+``count_if_n``, ``count_if`` and ``count`` (``datapar/count.hpp``),
+``find_if_n``, ``find_if`` and ``find`` (``datapar/find.hpp``), and
+``mismatch_n``, ``mismatch``, ``equal_n`` and ``equal``
+(``datapar/mismatch.hpp``) take function objects that return a mask, a tile of
+ones and zeros. The searches stop at the first tile that has the element: for
+every tile the vector unit reduces the mask, and the math processor sends the
+result to the other two, which makes these loops slower per tile than the
+others. ``count_if`` only adds up the masks:
+
+.. code-block:: c++
+
+    std::size_t const n = dp::count_if_n(
+        first, count, [](auto const& v) { return v > 0.5f; });
+    float const* const p = dp::find(first, last, 0.0f);
+
+``min_element_n``, ``max_element_n`` and ``minmax_element_n``, and the forms with
+an end (``datapar/minmax.hpp``), find the value with ``reduce`` first and then its
+position with ``find``. The values must not be NaN.
+
 The unit tests ``datapar_*`` check the loops against |hpx|_'s algorithms with the
 CPU model of the tile pack. The global header of the module leaves these headers
 out.

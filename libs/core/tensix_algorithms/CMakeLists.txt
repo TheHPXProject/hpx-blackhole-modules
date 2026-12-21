@@ -15,9 +15,14 @@ set(tensix_algorithms_headers
     hpx/tensix_algorithms/algorithms.hpp
     hpx/tensix_algorithms/block_allocator.hpp
     hpx/tensix_algorithms/datapar/copy.hpp
+    hpx/tensix_algorithms/datapar/count.hpp
+    hpx/tensix_algorithms/datapar/detail/convert_step.hpp
     hpx/tensix_algorithms/datapar/detail/is_tile_aligned.hpp
     hpx/tensix_algorithms/datapar/fill.hpp
+    hpx/tensix_algorithms/datapar/find.hpp
     hpx/tensix_algorithms/datapar/for_each.hpp
+    hpx/tensix_algorithms/datapar/minmax.hpp
+    hpx/tensix_algorithms/datapar/mismatch.hpp
     hpx/tensix_algorithms/datapar/reduce.hpp
     hpx/tensix_algorithms/datapar/result_types.hpp
     hpx/tensix_algorithms/datapar/transform.hpp
@@ -34,8 +39,12 @@ add_hpx_module(
   GLOBAL_HEADER_GEN ON
   EXCLUDE_FROM_GLOBAL_HEADER
     "hpx/tensix_algorithms/datapar/copy.hpp"
+    "hpx/tensix_algorithms/datapar/count.hpp"
     "hpx/tensix_algorithms/datapar/fill.hpp"
+    "hpx/tensix_algorithms/datapar/find.hpp"
     "hpx/tensix_algorithms/datapar/for_each.hpp"
+    "hpx/tensix_algorithms/datapar/minmax.hpp"
+    "hpx/tensix_algorithms/datapar/mismatch.hpp"
     "hpx/tensix_algorithms/datapar/reduce.hpp"
     "hpx/tensix_algorithms/datapar/result_types.hpp"
     "hpx/tensix_algorithms/datapar/transform.hpp"

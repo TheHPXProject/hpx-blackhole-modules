@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <hpx/tensix_algorithms/datapar/detail/convert_step.hpp>
 #include <hpx/tensix_algorithms/datapar/detail/is_tile_aligned.hpp>
 #include <hpx/tensix_execution/datapar/simd.hpp>
 
@@ -30,28 +31,6 @@
 namespace tensix::experimental::datapar {
 
     namespace detail {
-
-        // The converted pack of the next elements of all ranges. The packs of
-        // the inputs die here, before the caller combines the result.
-        template <typename Abi, typename Flag, typename Convert, typename T>
-        auto convert_step(Flag flag, Convert& convert, T const*& first)
-        {
-            simd<T, Abi> const v(first, flag);
-            first += v.size();
-            return convert(v);
-        }
-
-        template <typename Abi, typename Flag, typename Convert, typename T1,
-            typename T2>
-        auto convert_step(
-            Flag flag, Convert& convert, T1 const*& first1, T2 const*& first2)
-        {
-            simd<T1, Abi> const v1(first1, flag);
-            simd<T2, Abi> const v2(first2, flag);
-            first1 += v1.size();
-            first2 += v2.size();
-            return convert(v1, v2);
-        }
 
         // Tiles only if all other ranges are aligned for a tile where the first
         // one is.

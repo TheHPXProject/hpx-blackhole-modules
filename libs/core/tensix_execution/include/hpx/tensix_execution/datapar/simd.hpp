@@ -311,11 +311,16 @@ namespace tensix::experimental {
             backend::lane_set(s_.get(), idx, val ? 1.0f : 0.0f);
         }
 
-        TENSIX_SIMD_INLINE simd_mask operator!() const noexcept
+        TENSIX_SIMD_INLINE simd_mask operator!() const& noexcept
         {
             simd_mask r{uninitialized_tag{}};
             backend::unary(op::lnot, r.s_.get(), s_.get());
             return r;
+        }
+        TENSIX_SIMD_INLINE simd_mask operator!() && noexcept
+        {
+            backend::unary(op::lnot, s_.get(), s_.get());
+            return std::move(*this);
         }
         friend TENSIX_SIMD_INLINE simd_mask operator&&(
             simd_mask const& x, simd_mask const& y) noexcept
@@ -365,6 +370,12 @@ namespace tensix::experimental {
         };
         explicit simd_mask(uninitialized_tag) noexcept {}
 
+        // takes a tile over that has ones and zeros
+        TENSIX_SIMD_INLINE explicit simd_mask(detail::slot&& s) noexcept
+          : s_(std::move(s))
+        {
+        }
+
         static TENSIX_SIMD_INLINE simd_mask make(
             op o, simd_mask const& x, simd_mask const& y) noexcept
         {
@@ -402,6 +413,13 @@ namespace tensix::experimental {
         TENSIX_SIMD_INLINE simd(T val) noexcept
         {
             backend::fill(s_.get(), val);
+        }
+
+        // 1 for the lanes of the mask that are set, 0 for the others: a mask
+        // is such a tile, which is taken over
+        TENSIX_SIMD_INLINE explicit simd(mask_type&& mask) noexcept
+          : s_(std::move(mask.s_))
+        {
         }
 
         // load constructor
@@ -538,6 +556,30 @@ namespace tensix::experimental {
         backend::binary_scalar(o, r.s_.get(), x.s_.get(), y, false);           \
         return r;                                                              \
     }                                                                          \
+    /* a temporary operand gives its tile to the mask */                       \
+    friend TENSIX_SIMD_INLINE mask_type operator sym(                          \
+        simd&& x, simd const& y) noexcept                                      \
+    {                                                                          \
+        backend::binary(o, x.s_.get(), x.s_.get(), y.s_.get());                \
+        return mask_type(std::move(x.s_));                                     \
+    }                                                                          \
+    friend TENSIX_SIMD_INLINE mask_type operator sym(                          \
+        simd const& x, simd&& y) noexcept                                      \
+    {                                                                          \
+        backend::binary(o, y.s_.get(), x.s_.get(), y.s_.get());                \
+        return mask_type(std::move(y.s_));                                     \
+    }                                                                          \
+    friend TENSIX_SIMD_INLINE mask_type operator sym(                          \
+        simd&& x, simd&& y) noexcept                                           \
+    {                                                                          \
+        backend::binary(o, x.s_.get(), x.s_.get(), y.s_.get());                \
+        return mask_type(std::move(x.s_));                                     \
+    }                                                                          \
+    friend TENSIX_SIMD_INLINE mask_type operator sym(simd&& x, T y) noexcept   \
+    {                                                                          \
+        backend::binary_scalar(o, x.s_.get(), x.s_.get(), y, false);           \
+        return mask_type(std::move(x.s_));                                     \
+    }                                                                          \
     /* scalar on the left: needed explicitly, C++20 would otherwise try the */ \
     /* rewritten x == y, which must return bool (HPX's compare_to does */      \
     /* value == pack) */                                                       \
@@ -617,6 +659,10 @@ namespace tensix::experimental {
           : v_(v)
         {
         }
+        explicit constexpr simd(mask_type mask) noexcept
+          : v_(static_cast<bool>(mask) ? T(1) : T(0))
+        {
+        }
         template <typename U, typename Flag,
             typename = std::enable_if_t<is_simd_flag_type_v<Flag>>>
         simd(U const* p, Flag) noexcept
@@ -678,6 +724,13 @@ namespace tensix::experimental {
         bool b_;
     };
 
+    template <typename T>
+    constexpr simd_mask<T, simd_abi::scalar> operator!(
+        simd_mask<T, simd_abi::scalar> m) noexcept
+    {
+        return !static_cast<bool>(m);
+    }
+
     // the operators of a scalar pack: plain arithmetic on each processor
 #define TENSIX_SIMD_SCALAR_BINARY(sym)                                         \
     template <typename T>                                                      \
@@ -716,25 +769,26 @@ namespace tensix::experimental {
     TENSIX_SIMD_SCALAR_BINARY(/)
 #undef TENSIX_SIMD_SCALAR_BINARY
 
-#define TENSIX_SIMD_SCALAR_COMPARE(sym)                                        \
+    // (the function objects: -Wfloat-equal warns about == here)
+#define TENSIX_SIMD_SCALAR_COMPARE(sym, function)                              \
     template <typename T>                                                      \
     simd_mask<T, simd_abi::scalar> operator sym(                               \
         simd<T, simd_abi::scalar> x, simd<T, simd_abi::scalar> y) noexcept     \
     {                                                                          \
-        return T(x) sym T(y);                                                  \
+        return function<>()(T(x), T(y));                                       \
     }                                                                          \
     template <typename T>                                                      \
     simd_mask<T, simd_abi::scalar> operator sym(                               \
         simd<T, simd_abi::scalar> x, T y) noexcept                             \
     {                                                                          \
-        return T(x) sym y;                                                     \
+        return function<>()(T(x), y);                                          \
     }
-    TENSIX_SIMD_SCALAR_COMPARE(<)
-    TENSIX_SIMD_SCALAR_COMPARE(<=)
-    TENSIX_SIMD_SCALAR_COMPARE(>)
-    TENSIX_SIMD_SCALAR_COMPARE(>=)
-    TENSIX_SIMD_SCALAR_COMPARE(==)
-    TENSIX_SIMD_SCALAR_COMPARE(!=)
+    TENSIX_SIMD_SCALAR_COMPARE(<, std::less)
+    TENSIX_SIMD_SCALAR_COMPARE(<=, std::less_equal)
+    TENSIX_SIMD_SCALAR_COMPARE(>, std::greater)
+    TENSIX_SIMD_SCALAR_COMPARE(>=, std::greater_equal)
+    TENSIX_SIMD_SCALAR_COMPARE(==, std::equal_to)
+    TENSIX_SIMD_SCALAR_COMPARE(!=, std::not_equal_to)
 #undef TENSIX_SIMD_SCALAR_COMPARE
 
     template <typename T>
@@ -1042,17 +1096,40 @@ namespace tensix::experimental {
         }
     };
 
-    // The function to call with packs of T in place of op: std::plus<T> and
-    // std::multiplies<T> take only values.
+    // The function to call with packs of T in place of op: the function objects
+    // of the standard library for one type, std::plus<T> for example, take only
+    // values, those for any type take packs too.
+    template <typename Op, typename T>
+    struct pack_operation_type
+    {
+        using type = Op;
+    };
+#define TENSIX_SIMD_PACK_OPERATION(name)                                       \
+    template <typename T>                                                      \
+    struct pack_operation_type<name<T>, T>                                     \
+    {                                                                          \
+        using type = name<>;                                                   \
+    };
+    TENSIX_SIMD_PACK_OPERATION(std::plus)
+    TENSIX_SIMD_PACK_OPERATION(std::minus)
+    TENSIX_SIMD_PACK_OPERATION(std::multiplies)
+    TENSIX_SIMD_PACK_OPERATION(std::divides)
+    TENSIX_SIMD_PACK_OPERATION(std::equal_to)
+    TENSIX_SIMD_PACK_OPERATION(std::not_equal_to)
+    TENSIX_SIMD_PACK_OPERATION(std::less)
+    TENSIX_SIMD_PACK_OPERATION(std::less_equal)
+    TENSIX_SIMD_PACK_OPERATION(std::greater)
+    TENSIX_SIMD_PACK_OPERATION(std::greater_equal)
+#undef TENSIX_SIMD_PACK_OPERATION
+
     template <typename T, typename Op>
     constexpr auto pack_operation(Op const& op)
     {
-        if constexpr (std::is_same_v<Op, std::plus<T>>)
-            return std::plus<>{};
-        else if constexpr (std::is_same_v<Op, std::multiplies<T>>)
-            return std::multiplies<>{};
-        else
+        using type = typename pack_operation_type<Op, T>::type;
+        if constexpr (std::is_same_v<type, Op>)
             return op;
+        else
+            return type{};
     }
 
     ///////////////////////////////////////////////////////////////////////////

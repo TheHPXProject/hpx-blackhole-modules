@@ -6,8 +6,9 @@
 
 /// \file hpx/tensix_algorithms/datapar/result_types.hpp
 ///
-/// What the datapar loops for the Tensix cores return: the ends of their
-/// ranges, as hpx::parallel::util's result types of the same names hold them.
+/// What the datapar loops for the Tensix cores return: ends of and positions in
+/// their ranges, as hpx::parallel::util's result types of the same names hold
+/// them.
 
 #pragma once
 
@@ -21,6 +22,14 @@ namespace tensix::experimental::datapar {
         O out;
     };
 
+    /// Positions in the two inputs
+    template <typename I1, typename I2>
+    struct in_in_result
+    {
+        I1 in1;
+        I2 in2;
+    };
+
     /// The ends of the two inputs and the end of the output
     template <typename I1, typename I2, typename O>
     struct in_in_out_result
@@ -28,5 +37,13 @@ namespace tensix::experimental::datapar {
         I1 in1;
         I2 in2;
         O out;
+    };
+
+    /// The smallest and the largest
+    template <typename T>
+    struct min_max_result
+    {
+        T min;
+        T max;
     };
 }    // namespace tensix::experimental::datapar
