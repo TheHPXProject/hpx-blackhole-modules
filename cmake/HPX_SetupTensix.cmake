@@ -71,6 +71,13 @@ set(HPX_TENSIX_PROGRAM_DIR
       "Take the programs for the Tensix cores from this directory instead of compiling them"
 )
 
+# tt_metal_replay of TheHPXProject/tt-metal (tt_metal/replay, built on its own
+# and installed) replays command lists that tt-metal saved on the host. Set
+# tt_metal_replay_DIR or CMAKE_PREFIX_PATH to find it.
+if(HPX_TENSIX_WITH_REPLAY)
+  find_package(tt_metal_replay 0.85.0 REQUIRED)
+endif()
+
 # The headers for the programs: in this repository, or where HPX is installed
 # (this file is in <prefix>/<lib>/cmake/HPX, and <lib> may have two parts)
 set(HPX_TENSIX_INCLUDE_DIR)
