@@ -4,15 +4,15 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-/// \file hpx/async_tensix/target_ptr.hpp
+/// \file hpx/tensix_algorithms/target_ptr.hpp
 
 #pragma once
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/detail/block_layout.hpp>
 #include <hpx/async_tensix/device_ptr.hpp>
-#include <hpx/async_tensix/value_proxy.hpp>
 #include <hpx/modules/iterator_support.hpp>
+#include <hpx/tensix_algorithms/value_proxy.hpp>
 
 #include <cstddef>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)

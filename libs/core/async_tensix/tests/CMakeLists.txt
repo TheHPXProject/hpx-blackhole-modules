@@ -26,15 +26,6 @@ if(HPX_WITH_TESTS)
     add_subdirectory(regressions)
   endif()
 
-  if(HPX_WITH_TESTS_BENCHMARKS)
-    add_hpx_pseudo_target(tests.performance.modules.async_tensix)
-    add_hpx_pseudo_dependencies(
-      tests.performance.modules tests.performance.modules.async_tensix
-    )
-
-    add_subdirectory(performance)
-  endif()
-
   if(HPX_WITH_TESTS_HEADERS)
     add_hpx_header_tests(
       modules.async_tensix

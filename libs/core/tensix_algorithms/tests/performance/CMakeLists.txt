@@ -19,10 +19,10 @@ foreach(benchmark ${benchmarks})
     SOURCES ${sources} ${${benchmark}_FLAGS}
     EXCLUDE_FROM_ALL
     HPX_PREFIX ${HPX_BUILD_PREFIX}
-    FOLDER "Benchmarks/Modules/Core/AsyncTensix"
+    FOLDER "Benchmarks/Modules/Core/TensixAlgorithms"
   )
 
   add_hpx_performance_test(
-    "modules.async_tensix" ${benchmark} ${${benchmark}_PARAMETERS}
+    "modules.tensix_algorithms" ${benchmark} ${${benchmark}_PARAMETERS}
   )
 endforeach()

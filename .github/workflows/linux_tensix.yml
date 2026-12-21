@@ -4,8 +4,9 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-# Runs the tests of the module async_tensix and its example, a 1D stencil, in
-# Tenstorrent's simulator of the Blackhole card. No card is needed.
+# Runs the tests of the modules async_tensix and tensix_algorithms, and the
+# example, a 1D stencil, in Tenstorrent's simulator of the Blackhole card. No
+# card is needed.
 #
 # Changes are tested with the commit of HPX that is set in CMakeLists.txt. The
 # nightly run uses the master branch of HPX, to find changes there that break the
@@ -63,9 +64,9 @@ jobs:
     - name: Build and test
       shell: bash
       run: |
-          # without the simulator, its tests would be missing: six of the
-          # module (algorithms, executor, core pool, kernels, kernels from a
-          # program taken with IMAGE, kernels of a kernel list) and two of the
-          # example
+          # without the simulator, its tests would be missing: five of the
+          # module async_tensix (executor, core pool, kernels, kernels from a
+          # program taken with IMAGE, kernels of a kernel list), one of the
+          # module tensix_algorithms (algorithms) and two of its example
           test "$(ctest --test-dir build --show-only | grep -c '_ttsim')" -eq 8
           cmake --build build --target check

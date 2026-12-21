@@ -4,7 +4,7 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-/// \file hpx/async_tensix/algorithms.hpp
+/// \file hpx/tensix_algorithms/algorithms.hpp
 ///
 /// Lets tensix_executor run the parallel algorithms hpx::for_each_n and
 /// hpx::for_each, see tensix_device.
@@ -12,20 +12,20 @@
 #pragma once
 
 #include <hpx/config.hpp>
-#include <hpx/async_tensix/block_allocator.hpp>
 #include <hpx/async_tensix/detail/block_layout.hpp>
 #include <hpx/async_tensix/device_ptr.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/async_tensix/target.hpp>
-#include <hpx/async_tensix/target_ptr.hpp>
 #include <hpx/async_tensix/tensix_executor.hpp>
-#include <hpx/async_tensix/transfer.hpp>
 #include <hpx/modules/algorithms.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/datastructures.hpp>
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/functional.hpp>
 #include <hpx/modules/thread_support.hpp>
+#include <hpx/tensix_algorithms/block_allocator.hpp>
+#include <hpx/tensix_algorithms/target_ptr.hpp>
+#include <hpx/tensix_algorithms/transfer.hpp>
 
 #include <cstddef>
 #include <cstdint>

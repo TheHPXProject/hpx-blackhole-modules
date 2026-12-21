@@ -10,7 +10,7 @@
 hpx_add_external_modules(
   blackhole
   MINIMUM_HPX_VERSION 2.1.0
-  CORE async_tensix
+  CORE async_tensix tensix_algorithms
   FULL parcelport_blackhole
   PACKAGE_INCLUDES HPX_SetupTensix
 )
