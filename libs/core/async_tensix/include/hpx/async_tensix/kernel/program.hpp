@@ -30,6 +30,7 @@
 
 #include "kernel_list.hpp"
 #include "protocol.hpp"
+#include "zip_ptr.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -365,14 +366,20 @@ namespace hpx::tensix::experimental {
         __attribute__((noinline)) static void run_loop(
             Environment const& env, command volatile& c)
         {
+            constexpr std::size_t before = detail::function_layout<F>::before;
             detail::function_words<F> words;
             for (std::size_t i = 0; i != sizeof(F) / 4; ++i)
-                words.data[i] = c.arguments[detail::block_arguments + i];
+                words.data[i] = c.arguments[before + i];
             F const f = __builtin_bit_cast(F, words);
 
-            auto const first = static_cast<std::int32_t>(c.arguments[0]);
-            auto const last = first + static_cast<std::int32_t>(c.arguments[1]);
-            env.origin() = c.arguments[2];
+            // see function_layout: the first index, the number of indices and
+            // the origin, or only the number
+            constexpr bool only_count = before == 1;
+            auto const first =
+                static_cast<std::int32_t>(only_count ? 0 : c.arguments[0]);
+            auto const last = first +
+                static_cast<std::int32_t>(c.arguments[only_count ? 0 : 1]);
+            env.origin() = only_count ? 0 : c.arguments[2];
             if (first < 0 || first >= last)
                 return;
 

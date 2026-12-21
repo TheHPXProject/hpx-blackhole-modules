@@ -22,6 +22,7 @@ set(async_tensix_headers
     hpx/async_tensix/kernel/kernel_list.hpp
     hpx/async_tensix/kernel/program.hpp
     hpx/async_tensix/kernel/protocol.hpp
+    hpx/async_tensix/kernel/zip_ptr.hpp
     hpx/async_tensix/target.hpp
     hpx/async_tensix/tensix_core.hpp
     hpx/async_tensix/tensix_executor.hpp

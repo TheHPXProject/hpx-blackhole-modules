@@ -433,6 +433,15 @@ namespace hpx::tensix::experimental {
         inline constexpr std::size_t max_function_size =
             (command::max_arguments - block_arguments) * 4;
 
+        // How a command has a function object: the number of arguments before
+        // its words, and a bit in its operation that tells the kinds apart
+        template <typename F>
+        struct function_layout
+        {
+            static constexpr std::size_t before = block_arguments;
+            static constexpr std::uint32_t flag = 0;
+        };
+
         template <typename F, bool WithArguments = false>
         struct type_hash
         {
@@ -440,17 +449,23 @@ namespace hpx::tensix::experimental {
                 hash_type_name<F, WithArguments>();
         };
 
-        // Has the size as well, to notice if the two sides don't agree.
+        // Has the size as well, to notice if the two sides don't agree: the
+        // number of words, whose lower three bits are at bit 24, and the fourth
+        // one at bit 30.
         template <typename F, bool WithArguments = false>
         constexpr std::uint32_t function_operation() noexcept
         {
+            using layout = function_layout<F>;
             static_assert(std::is_trivially_copyable_v<F> &&
-                    sizeof(F) <= max_function_size && sizeof(F) % 4 == 0 &&
-                    alignof(F) <= 4,
+                    sizeof(F) <=
+                        (command::max_arguments - layout::before) * 4 &&
+                    sizeof(F) % 4 == 0 && alignof(F) <= 4,
                 "function objects for Tensix cores must be trivially copyable, "
-                "have members of 4 bytes, and at most 28 bytes");
-            return 0x80000000 |
-                static_cast<std::uint32_t>(sizeof(F) / 4) << 24 |
+                "have members of 4 bytes, and at most 28 bytes (36 bytes with "
+                "the pointers of a zip_ptr)");
+            constexpr auto words = static_cast<std::uint32_t>(sizeof(F) / 4);
+            return 0x80000000 | layout::flag | (words & 7) << 24 |
+                (words >> 3) << 30 |
                 (type_hash<F, WithArguments>::value & 0xffffff);
         }
 
