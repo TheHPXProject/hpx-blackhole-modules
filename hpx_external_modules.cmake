@@ -32,6 +32,22 @@ if(HPX_WITH_TENSIX)
 endif()
 
 hpx_option(
+  HPX_TENSIX_WITH_REPLAY
+  BOOL
+  "Replay tt-metal's command lists on the card, with tt_metal_replay of TheHPXProject/tt-metal (hpx/async_tensix/replay.hpp, default: OFF)"
+  OFF
+  ADVANCED
+)
+
+if(HPX_TENSIX_WITH_REPLAY)
+  if(NOT HPX_WITH_TENSIX)
+    hpx_error("HPX_TENSIX_WITH_REPLAY=ON requires HPX_WITH_TENSIX=ON")
+  endif()
+
+  hpx_add_config_define(HPX_HAVE_TENSIX_REPLAY)
+endif()
+
+hpx_option(
   HPX_WITH_PARCELPORT_BLACKHOLE
   BOOL
   "Enable the parcelport that connects the CPUs of a Tenstorrent Blackhole card, for applications that run on these CPUs (default: ON)"

@@ -59,18 +59,4 @@ with section("parse"):
                 'nargs': '1+'
             }
         },
-
-        # HPX's own, whose keywords HPX's file doesn't list (yet)
-        'add_hpx_example_test': {
-            'kwargs': {
-                'ARGS': '+',
-                'EXECUTABLE': 1,
-                'LOCALITIES': 1,
-                'PSEUDO_DEPS_NAME': 1,
-                'THREADS_PER_LOCALITY': 1
-            },
-            'pargs': {
-                'nargs': 2
-            }
-        },
     }

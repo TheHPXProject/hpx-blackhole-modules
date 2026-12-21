@@ -30,6 +30,15 @@ set(async_tensix_sources block_layout.cpp core_lock.cpp core_pool.cpp
                          device_memory.cpp tensix_core.cpp ttsim_memory.cpp
 )
 
+# The replay of tt-metal's command lists on the card, see HPX_SetupTensix.cmake.
+# tt_metal_replay is linked privately: replay.hpp doesn't include its headers.
+set(async_tensix_replay_dependencies)
+if(HPX_TENSIX_WITH_REPLAY)
+  list(APPEND async_tensix_headers hpx/async_tensix/replay.hpp)
+  list(APPEND async_tensix_sources chip_memory.cpp replay.cpp)
+  set(async_tensix_replay_dependencies TT::Metalium::Replay)
+endif()
+
 include(HPX_AddModule)
 add_hpx_module(
   core async_tensix
@@ -53,5 +62,6 @@ add_hpx_module(
     hpx_timing
     hpx_type_support
   DEPENDENCIES ${CMAKE_DL_LIBS}
-  CMAKE_SUBDIRS tests
+  PRIVATE_DEPENDENCIES ${async_tensix_replay_dependencies}
+  CMAKE_SUBDIRS examples tests
 )

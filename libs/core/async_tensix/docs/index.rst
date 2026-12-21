@@ -151,5 +151,39 @@ Nothing else in the application changes.
 * ``simulated_memory`` runs kernels on a thread of the application instead, and
   needs neither the simulator nor Tenstorrent's compiler.
 
+Replaying command lists of tt-metal
+===================================
+
+With ``HPX_TENSIX_WITH_REPLAY=ON`` (off by default), an application on the CPUs of
+the card can replay a command list that tt-metal saved on the host. This needs
+``tt_metal_replay`` of `TheHPXProject/tt-metal
+<https://github.com/TheHPXProject/tt-metal>`_, which is built and installed on its
+own; CMake finds it through ``CMAKE_PREFIX_PATH``. tt-metal on the host opens the
+card and hands over a command queue as a file:
+
+.. code-block:: c++
+
+    #include <hpx/async_tensix/replay.hpp>
+
+    tensix::replay_queue queue(handover);    // the contents of the file
+    tensix::replayed_command_list list(queue, saved_list);
+    list.write_to_device();    // once
+    list.replay();
+    queue.wait();              // until the Tensix cores have run it
+
+``list.replay()`` returns as soon as the commands are in the queue. Several replays run
+in the order they were queued in; ``queue.wait()`` waits for all of them.
+``queue.handover()`` tells the host where the queue was left. The example
+``tensix_replay`` does this from the command line. The replay uses the 2 MB windows
+160 to 191 of the CPU.
+
+.. warning::
+
+   On a card whose CPUs run Linux, tt-metal on the host must keep off the memory of
+   Linux, the DRAM channels 5, 6 and 7. Otherwise it overwrites it as soon as it opens
+   the card. TheHPXProject's tt-metal does with
+   ``TT_METAL_RESERVED_DRAM_CHANNELS=4,5,6,7`` (it needs a number of channels that is
+   a power of two).
+
 See the :ref:`API reference <modules_async_tensix_api>` of this module for more
 details.
