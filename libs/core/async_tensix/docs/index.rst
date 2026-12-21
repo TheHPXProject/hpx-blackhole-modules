@@ -169,7 +169,10 @@ card and hands over a command queue as a file:
     tensix::replayed_command_list list(queue, saved_list);
     list.write_to_device();    // once
     list.replay();
+    queue.wait();              // until the Tensix cores have run it
 
+``list.replay()`` returns as soon as the commands are in the queue. Several replays run
+in the order they were queued in; ``queue.wait()`` waits for all of them.
 ``queue.handover()`` tells the host where the queue was left. The example
 ``tensix_replay`` does this from the command line. The replay uses the 2 MB windows
 160 to 191 of the CPU.

@@ -68,6 +68,14 @@ namespace hpx::tensix::experimental {
         /// the host has taken it back.
         std::vector<std::byte> handover() const;
 
+        /// Waits until the Tensix cores have run all replays queued so far:
+        /// their results are in the card's memory then. The dispatcher of the
+        /// chip writes a number to a word next to the queue, which this reads
+        /// again and again, letting other HPX threads run in between. Has no
+        /// timeout. Throws if the host's tt-metal is too old to have handed
+        /// over such a word.
+        void wait();
+
     private:
         friend class replayed_command_list;
 
@@ -100,8 +108,8 @@ namespace hpx::tensix::experimental {
 
         /// Replays the list, after patching the parameters in \a args.
         /// Returns once the commands are in the queue, not when they have
-        /// run; tt-metal on the host waits for that after taking the queue
-        /// back.
+        /// run: see replay_queue::wait(). Replays run in the order they were
+        /// queued in, one after the other.
         void replay(command_list_args const& args = {});
 
         /// The command queue the list was saved for

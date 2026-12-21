@@ -65,6 +65,15 @@ namespace hpx::tensix::experimental {
         return result;
     }
 
+    void replay_queue::wait()
+    {
+        // The marker goes into the queue behind the replays; the dispatcher
+        // writes it once the workers of all of them are done
+        auto const marker = data_->queue.record_marker(
+            data_->handover.device, data_->handover.workers);
+        data_->queue.wait_for_marker(marker);
+    }
+
     ///////////////////////////////////////////////////////////////////////////
     struct replayed_command_list::data
     {

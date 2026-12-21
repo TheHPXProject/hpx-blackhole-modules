@@ -14,14 +14,18 @@
 //     (TT_METAL_DRAM_BACKED_CQ=1), hands queue 0 over and saves the handover
 //  2. card: tensix_replay --handover=handover.bin --command-list=list.bin
 //           --write-list --tensor=input=<words> --handover-out=after.bin
+//     It waits for the replay to end. With --repeat=<n> it then replays the
+//     list n times, waiting for each, and n times queued at once, and prints
+//     how long that took.
 //  3. host: loads after.bin and takes the queue back (replay::take_back()
-//     with its cq_state and workers); Finish() waits for the replay to end
+//     with its cq_state and workers)
 //
 // The replay writes only to the DRAM banks and the dispatcher's cores that the
 // handover names, through the 2 MB windows 160 to 191 of the L2CPU.
 
 #include <hpx/init.hpp>
 #include <hpx/modules/async_tensix.hpp>
+#include <hpx/modules/timing.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -75,6 +79,36 @@ namespace {
         }
         return result;
     }
+
+    // How long replays take: one at a time, from queueing it until it has run,
+    // and queued one after the other, where the chip goes on to the next one
+    // by itself.
+    void time_replays(tensix::replay_queue& queue,
+        tensix::replayed_command_list& list, unsigned const count)
+    {
+        std::vector<double> single(count);
+        for (double& time : single)
+        {
+            hpx::chrono::high_resolution_timer const timer;
+            list.replay();
+            queue.wait();
+            time = timer.elapsed() * 1e6;
+        }
+        std::sort(single.begin(), single.end());
+
+        hpx::chrono::high_resolution_timer const timer;
+        for (unsigned i = 0; i != count; ++i)
+            list.replay();
+        double const queueing = timer.elapsed() * 1e6;
+        queue.wait();
+        double const queued = timer.elapsed() * 1e6;
+
+        std::cout << count << " replays, in microseconds per replay: waiting "
+                  << "for each, median " << single[count / 2] << ", smallest "
+                  << single.front() << ", largest " << single.back()
+                  << "; queued at once " << queued / count << " (of it "
+                  << queueing / count << " for queueing)\n";
+    }
 }    // namespace
 
 int replay_list(hpx::program_options::variables_map& vm)
@@ -110,6 +144,11 @@ int replay_list(hpx::program_options::variables_map& vm)
     if (vm.count("write-list"))
         list.write_to_device();
     list.replay(args);
+    queue.wait();
+
+    // The parameters stay patched, so that all of these calculate the same
+    if (auto const count = vm["repeat"].as<unsigned>(); count != 0)
+        time_replays(queue, list, count);
 
     // Where the replay left the queue and the workers, for take_back() on the
     // host
@@ -168,6 +207,8 @@ int main(int argc, char* argv[])
          "separated by commas")
         ("runtime-arg", value<std::vector<std::string>>()->composing(),
          "name=value: patch a runtime argument")
+        ("repeat", value<unsigned>()->default_value(0),
+         "after the first replay, time this many")
         ("handover-out", value<std::string>()->default_value("handover-after.bin"),
          "where the queue was left, for take_back() on the host")
         ("first-window", value<unsigned>()->default_value(
