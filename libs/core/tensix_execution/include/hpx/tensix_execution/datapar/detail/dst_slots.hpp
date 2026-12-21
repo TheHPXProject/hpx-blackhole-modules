@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
 
 namespace tensix::experimental::detail {
@@ -38,6 +37,7 @@ namespace tensix::experimental::detail {
     struct dst_slot_allocator
     {
         std::uint32_t free_mask = (1u << dst_slots) - 1;
+        std::uint32_t stored_mask = 0;    // the slots with a pending store
         std::uint32_t live = 0;
         std::uint32_t num_pending = 0;
         std::uint32_t max_live = 0;    // statistics, for the tests
@@ -68,11 +68,8 @@ namespace tensix::experimental::detail {
     // returns whether the section has to be closed
     inline bool give_slot(std::uint32_t s) noexcept
     {
-        bool const has_store = std::any_of(allocator.pending,
-            allocator.pending + allocator.num_pending,
-            [s](pending_store const& p) { return p.slot == s; });
-        if (!has_store)
-            allocator.free_mask |= 1u << s;
+        // a slot with a pending store stays taken until the packer has it
+        allocator.free_mask |= (1u << s) & ~allocator.stored_mask;
         return --allocator.live == 0;
     }
 
@@ -83,11 +80,13 @@ namespace tensix::experimental::detail {
         if (allocator.num_pending == max_pending)
             __builtin_trap();
         allocator.pending[allocator.num_pending++] = pending_store{s, p};
+        allocator.stored_mask |= 1u << s;
     }
 
     inline void close_section() noexcept
     {
         allocator.free_mask = (1u << dst_slots) - 1;
+        allocator.stored_mask = 0;
         allocator.num_pending = 0;
         ++allocator.sections;
     }
