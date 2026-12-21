@@ -124,6 +124,18 @@ namespace hpx::tensix::experimental {
         std::unique_ptr<data> data_;
     };
 
+    /// \brief The node of the Blackhole card this program runs on: 0 to 3,
+    ///        the L2CPUs in the order of the card's Linux (tt-bh-linux).
+    ///
+    /// A program on the card can tell from it which Tensix cores are its
+    /// node's to use, without being told: the nodes of a card have to use
+    /// different cores, as card_memory locks a core only on its own node.
+    /// The node is read from the position of the L2CPU on the chip's network,
+    /// which needs access to /dev/mem, as card_memory does.
+    ///
+    /// Throws unless this is an L2CPU of a Blackhole card.
+    HPX_CXX_CORE_EXPORT HPX_CORE_EXPORT unsigned card_node();
+
     ///////////////////////////////////////////////////////////////////////////
     /// \brief A Tensix core of a Blackhole card that is simulated by ttsim,
     ///        Tenstorrent's simulator (https://github.com/tenstorrent/ttsim).

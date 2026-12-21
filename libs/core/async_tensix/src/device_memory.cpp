@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -221,15 +223,33 @@ namespace hpx::tensix::experimental {
 
         // The checks that don't access the Tensix core
         // Only the L2CPUs of the card can reach its Tensix cores through
-        // /dev/mem. Elsewhere, for instance on a host as root, the physical
-        // addresses of the windows are other devices or memory: refuse before
-        // /dev/mem is opened.
+        // /dev/mem. Elsewhere, for instance as root on a host or on another
+        // RISC-V machine, the physical addresses used here are other devices
+        // or memory: refuse before /dev/mem is opened.
         void check_platform()
         {
-#if !defined(__riscv)
-            check(false,
-                "card_memory runs only on the L2CPUs of a Blackhole card");
+            bool on_card = false;
+#if defined(__riscv)
+            // a list of strings, each with a zero at its end
+            using namespace std::string_literals;
+            std::ifstream file(
+                "/proc/device-tree/compatible", std::ios::binary);
+            std::string const names("\0"s +
+                std::string(std::istreambuf_iterator<char>(file),
+                    std::istreambuf_iterator<char>()));
+            on_card =
+                names.find("\0tenstorrent,blackhole\0"s) != std::string::npos;
 #endif
+            check(on_card, "this isn't an L2CPU of a Blackhole card");
+        }
+
+        // The network interface of this L2CPU: an L2CPU's endpoint, on a
+        // network of 17 x 12 tiles
+        void check_l2cpu(word const* const r)
+        {
+            check((r[detail::endpoint_id / 4] >> 8 & 0xffff) == 0x0901 &&
+                    (r[detail::node_id / 4] >> 12 & 0x3fff) == (17 | 12 << 7),
+                "this isn't an L2CPU of a Blackhole card");
         }
 
         void check_node(file const& memory, unsigned const x, unsigned const y,
@@ -238,9 +258,7 @@ namespace hpx::tensix::experimental {
             mapping const niu(memory, own_niu, 4096);
             word* const r = niu.get();
 
-            check((r[detail::endpoint_id / 4] >> 8 & 0xffff) == 0x0901 &&
-                    (r[detail::node_id / 4] >> 12 & 0x3fff) == (17 | 12 << 7),
-                "this isn't an L2CPU of a Blackhole card");
+            check_l2cpu(r);
             check((r[detail::niu_cfg_0 / 4] >> 14 & 1) != 0,
                 "the Tensix cores aren't renumbered");
             detail::check_position(x, y);
@@ -248,6 +266,37 @@ namespace hpx::tensix::experimental {
                 "the window must be between 216 and 222");
         }
     }    // namespace
+
+    ///////////////////////////////////////////////////////////////////////////
+    unsigned card_node()
+    {
+        check_platform();
+
+        // The L2CPUs are all in column 8 of the network; their rows in the
+        // order of the nodes of tt-bh-linux (as in bh_nodes.c and in the
+        // Blackhole parcelport)
+        constexpr unsigned l2cpu_x = 8;
+        constexpr unsigned l2cpu_y[] = {3, 9, 5, 7};
+
+        file const memory("/dev/mem");
+        mapping const niu(memory, own_niu, 4096);
+        word* const r = niu.get();
+        check_l2cpu(r);
+
+        // the position of this tile: x in bits 0 to 5, y in bits 6 to 11
+        std::uint32_t const position = r[detail::node_id / 4];
+        unsigned const x = position & 0x3f;
+        unsigned const y = position >> 6 & 0x3f;
+        for (unsigned node = 0; node != std::size(l2cpu_y); ++node)
+        {
+            if (x == l2cpu_x && y == l2cpu_y[node])
+                return node;
+        }
+
+        HPX_THROW_EXCEPTION(hpx::error::kernel_error, "tensix::card_node",
+            "this L2CPU has an unexpected position on the network: ({}, {})", x,
+            y);
+    }
 
     ///////////////////////////////////////////////////////////////////////////
     struct card_memory::data
