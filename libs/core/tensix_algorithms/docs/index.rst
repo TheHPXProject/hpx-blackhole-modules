@@ -219,11 +219,15 @@ left for the result of the function object:
             return d;
         });
 
-So far there are ``for_each``, ``transform``, ``reduce`` and
-``transform_reduce``. The unit tests ``datapar_for_each``,
-``datapar_transform``, ``datapar_reduce`` and ``datapar_transform_reduce`` check
-them against |hpx|_'s algorithms with the CPU model of the tile pack.
-The global header of the module leaves these headers out.
+``fill_n`` and ``fill`` (``datapar/fill.hpp``) make one tile of the value and
+store it as often as a section of the register file can hold stores
+(``max_stores_per_section``, 8). ``copy_n`` and ``copy``
+(``datapar/copy.hpp``) are ``transform`` without a calculation, so they need both
+ranges aligned for a tile at the same element as well.
+
+The unit tests ``datapar_*`` check the loops against |hpx|_'s algorithms with the
+CPU model of the tile pack. The global header of the module leaves these headers
+out.
 
 Example
 =======

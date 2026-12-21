@@ -14,7 +14,9 @@ endif()
 set(tensix_algorithms_headers
     hpx/tensix_algorithms/algorithms.hpp
     hpx/tensix_algorithms/block_allocator.hpp
+    hpx/tensix_algorithms/datapar/copy.hpp
     hpx/tensix_algorithms/datapar/detail/is_tile_aligned.hpp
+    hpx/tensix_algorithms/datapar/fill.hpp
     hpx/tensix_algorithms/datapar/for_each.hpp
     hpx/tensix_algorithms/datapar/reduce.hpp
     hpx/tensix_algorithms/datapar/result_types.hpp
@@ -31,6 +33,8 @@ add_hpx_module(
   core tensix_algorithms
   GLOBAL_HEADER_GEN ON
   EXCLUDE_FROM_GLOBAL_HEADER
+    "hpx/tensix_algorithms/datapar/copy.hpp"
+    "hpx/tensix_algorithms/datapar/fill.hpp"
     "hpx/tensix_algorithms/datapar/for_each.hpp"
     "hpx/tensix_algorithms/datapar/reduce.hpp"
     "hpx/tensix_algorithms/datapar/result_types.hpp"

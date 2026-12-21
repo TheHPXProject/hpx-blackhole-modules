@@ -27,6 +27,7 @@ namespace tensix::experimental::detail {
 
     inline constexpr std::uint32_t dst_slots = TENSIX_SIMD_DST_SLOTS;
     inline constexpr std::uint32_t invalid_slot = 0xff;
+    inline constexpr std::uint32_t max_pending = 2 * dst_slots;
 
     struct pending_store
     {
@@ -41,7 +42,7 @@ namespace tensix::experimental::detail {
         std::uint32_t num_pending = 0;
         std::uint32_t max_live = 0;    // statistics, for the tests
         std::uint32_t sections = 0;
-        pending_store pending[2 * dst_slots] = {};
+        pending_store pending[max_pending] = {};
     };
 
     // constant-initialized: tt-llk builds with -ftt-no-dyninit
@@ -79,6 +80,8 @@ namespace tensix::experimental::detail {
     {
         // a second store of the same slot in a section replaces nothing: both
         // are done
+        if (allocator.num_pending == max_pending)
+            __builtin_trap();
         allocator.pending[allocator.num_pending++] = pending_store{s, p};
     }
 

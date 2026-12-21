@@ -223,6 +223,9 @@ namespace tensix::experimental {
 
 namespace tensix::experimental {
 
+    // the packs of one section can be stored this many times in all
+    inline constexpr std::size_t max_stores_per_section = detail::max_pending;
+
     namespace detail {
 
         // RAII owner of one Dst slot. The slots are allocated in the same

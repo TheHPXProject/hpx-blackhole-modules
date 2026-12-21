@@ -30,12 +30,15 @@ namespace tensix::experimental::datapar {
 
     namespace detail {
 
+        // f may return a pack or a reference to one that lives on, its
+        // argument for example, which isn't copied then
+
         // one element: packs of one lane, stored by TRISC2 only
         template <typename T, typename U, typename F>
         void transform_step1(T const*& first, U*& dest, F& f)
         {
             simd<T, simd_abi::scalar> const v(first, element_aligned_tag{});
-            auto const r = f(v);
+            auto const& r = f(v);
             r.copy_to(dest, element_aligned_tag{});
             ++first;
             ++dest;
@@ -47,7 +50,7 @@ namespace tensix::experimental::datapar {
         {
             simd<T1, simd_abi::scalar> const v1(first1, element_aligned_tag{});
             simd<T2, simd_abi::scalar> const v2(first2, element_aligned_tag{});
-            auto const r = f(v1, v2);
+            auto const& r = f(v1, v2);
             r.copy_to(dest, element_aligned_tag{});
             ++first1;
             ++first2;
@@ -61,7 +64,7 @@ namespace tensix::experimental::datapar {
         {
             using tile = simd<T, simd_abi::tile>;
             tile const v(first, vector_aligned_tag{});
-            auto const r = f(v);
+            auto const& r = f(v);
             r.copy_to(dest, vector_aligned_tag{});
             first += tile::size();
             dest += tile::size();
@@ -75,7 +78,7 @@ namespace tensix::experimental::datapar {
             using tile2 = simd<T2, simd_abi::tile>;
             tile1 const v1(first1, vector_aligned_tag{});
             tile2 const v2(first2, vector_aligned_tag{});
-            auto const r = f(v1, v2);
+            auto const& r = f(v1, v2);
             r.copy_to(dest, vector_aligned_tag{});
             first1 += tile1::size();
             first2 += tile2::size();

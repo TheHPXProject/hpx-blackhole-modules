@@ -10,8 +10,8 @@ set(tensix_algorithms_PARAMETERS THREADS_PER_LOCALITY 4)
 
 # The datapar loops with the host model of the tile pack: no Tensix core, so not
 # run in ttsim below
-set(host_tests datapar_for_each datapar_reduce datapar_transform
-               datapar_transform_reduce
+set(host_tests datapar_fill_copy datapar_for_each datapar_reduce
+               datapar_transform datapar_transform_reduce
 )
 
 # the test helpers of the module async_tensix
