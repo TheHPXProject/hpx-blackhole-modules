@@ -26,8 +26,9 @@ ARG BASE_IMAGE=ubuntu:24.04
 ###############################################################################
 FROM ${BASE_IMAGE} AS build-env
 
-ARG SFPI_VERSION=8.4.0
-ARG SFPI_SHA256=25fba8dc69ea11e02a3531cefe8d1097315457a440ef8bed971086188ac3fc02
+# the version of sfpi that tt-metal v0.85.0-rc1 uses (tt_metal/sfpi-version)
+ARG SFPI_VERSION=8.6.0
+ARG SFPI_SHA256=e24625f15442b4a14974bfc511fb0f4e93d8501dc1ac06eeb84bf8d2cb258c38
 ARG TTSIM_VERSION=1.19.0
 ARG TTSIM_SHA256=8213c41249872cfc7f582b4cf6fa4a85df4958d337fb6f4e9dfdd34e7501a215
 
