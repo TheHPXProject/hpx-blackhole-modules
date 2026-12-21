@@ -69,6 +69,11 @@ namespace hpx::tensix::experimental {
         /// Start the program. It then waits for commands.
         virtual void start() = 0;
 
+        /// The end of the memory that belongs to the application, which begins
+        /// at data_address: the programs for the compute processors are behind
+        /// it, if there are any.
+        virtual std::uint32_t data_end() const noexcept;
+
         /// Called after the program has executed stop_operation.
         virtual void stop() = 0;
 
@@ -115,6 +120,7 @@ namespace hpx::tensix::experimental {
             std::uint32_t address, std::uint32_t* to, std::size_t n) override;
         void start() override;
         void stop() override;
+        std::uint32_t data_end() const noexcept override;
         std::uint32_t position() const noexcept override;
 
     private:
@@ -167,6 +173,7 @@ namespace hpx::tensix::experimental {
             std::uint32_t address, std::uint32_t* to, std::size_t n) override;
         void start() override;
         void stop() override;
+        std::uint32_t data_end() const noexcept override;
         std::uint32_t position() const noexcept override;
 
     private:

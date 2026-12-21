@@ -182,6 +182,11 @@ namespace hpx::tensix::experimental {
         detail::hold_processors(*data_);
     }
 
+    std::uint32_t ttsim_memory::data_end() const noexcept
+    {
+        return detail::get_data_end(data_->program);
+    }
+
     std::uint32_t ttsim_memory::position() const noexcept
     {
         return static_cast<std::uint32_t>(data_->tile);

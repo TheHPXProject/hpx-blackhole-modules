@@ -50,6 +50,17 @@ mark_as_advanced(
 
 set(HPX_TENSIX_LINKER_SCRIPT ${CMAKE_CURRENT_LIST_DIR}/tensix_program.ld)
 
+# for the programs of the compute processors
+set(HPX_TENSIX_COMPUTE_LINKER_SCRIPT
+    ${CMAKE_CURRENT_LIST_DIR}/tensix_compute_program.ld
+)
+
+# The headers of tt-llk and tt-metal for the compute processors, from
+# TheHPXProject/tt-metal (tt_metal/llk_headers, installed on its own). Needed
+# only for add_hpx_tensix_program(... COMPUTE_HEADER). Set tt_metal_llk_ROOT to
+# find them.
+find_package(tt_metal_llk 0.85.0 QUIET)
+
 # used by add_hpx_tensix_program(... TARGET) when the program is built
 set(HPX_TENSIX_EMBED_SCRIPT
     ${CMAKE_CURRENT_LIST_DIR}/HPX_TensixEmbedProgram.cmake
@@ -96,10 +107,89 @@ foreach(_dir ../libs/core/async_tensix/include ../../../include
   endif()
 endforeach()
 
+# The headers for the programs of the compute processors come from two more
+# modules, in this repository next to async_tensix
+set(HPX_TENSIX_COMPUTE_INCLUDE_DIRS ${HPX_TENSIX_INCLUDE_DIR})
+foreach(_module tensix_execution tensix_algorithms)
+  get_filename_component(
+    _dir "${HPX_TENSIX_INCLUDE_DIR}/../../${_module}/include" ABSOLUTE
+  )
+  if(EXISTS "${_dir}/hpx/${_module}")
+    list(APPEND HPX_TENSIX_COMPUTE_INCLUDE_DIRS ${_dir})
+  endif()
+endforeach()
+
+# For add_hpx_tensix_program: compiles <output>_compute.cpp for each compute
+# processor to <output>_compute[0-2].bin, and sets compute_programs to these
+# files. Uses inputs of its caller.
+function(add_tensix_compute_programs output simulator flags)
+  set(includes)
+  foreach(dir ${HPX_TENSIX_COMPUTE_INCLUDE_DIRS})
+    list(APPEND includes -I${dir})
+  endforeach()
+
+  # <sfpi>/compiler/bin/riscv-tt-elf-g++
+  get_filename_component(sfpi ${HPX_TENSIX_CXX_COMPILER} DIRECTORY)
+  foreach(dir ${sfpi}/../../include ${tt_metal_llk_INCLUDE_DIRS})
+    list(APPEND includes -I${dir})
+  endforeach()
+
+  # ttsim has no macros of the vector unit, and not all registers
+  set(simulator_flags)
+  if(simulator)
+    set(simulator_flags -DTT_METAL_TTSIM -DDISABLE_SFPLOADMACRO)
+  endif()
+
+  set(names UNPACK MATH PACK)
+  set(files)
+  foreach(i 0 1 2)
+    list(GET names ${i} processor)
+    # compute_program_address and compute_program_size of protocol.hpp, and
+    # there the initial values of the global data, behind 16 KB of code
+    math(EXPR begin "0x180000 - (3 - ${i}) * 0x5000" OUTPUT_FORMAT HEXADECIMAL)
+    math(EXPR data "${begin} + 0x4000" OUTPUT_FORMAT HEXADECIMAL)
+    math(EXPR end "${begin} + 0x5000" OUTPUT_FORMAT HEXADECIMAL)
+    set(file ${output}_compute${i})
+
+    # The flags of tt-llk's tests (test_config.py), with C++20. -O3, as the
+    # loops over the faces of a tile have to be unrolled.
+    add_custom_command(
+      OUTPUT ${file}.bin
+      COMMAND
+        ${HPX_TENSIX_CXX_COMPILER} -mcpu=tt-bh-tensix -O3 -std=c++20 -ftt-nttp
+        -ftt-constinit -ftt-consteval -ftt-no-dyninit -ffast-math
+        -fno-finite-math-only -fsigned-zeros -fno-associative-math
+        -fno-exceptions -fno-rtti -fno-use-cxa-atexit -Wall
+        -Wno-error=deprecated-declarations -mno-tt-fix-ebreak -DTENSIX_FIRMWARE
+        -DENV_LLK_INFRA -DKERNEL_BUILD -DENABLE_LLK_ASSERT -DARCH_BLACKHOLE
+        -DLLK_BOOT_MODE_TRISC -DCOMPILE_FOR_TRISC=${i} -DLLK_TRISC_${processor}
+        ${simulator_flags} ${includes} ${flags} -nostdlib -nostartfiles
+        -Wl,--fatal-warnings -Wl,--defsym=program_address=${begin} -T
+        ${HPX_TENSIX_COMPUTE_LINKER_SCRIPT} ${output}_compute.cpp -lc -lgcc -o
+        ${file}.elf
+      COMMAND
+        ${HPX_TENSIX_OBJCOPY} -O binary --only-section=.text
+        --only-section=.ldm_data --change-section-address .ldm_data=${data}
+        --gap-fill 0 --pad-to ${end} ${file}.elf ${file}.bin
+      DEPENDS ${output}_compute.cpp ${inputs}
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+      COMMENT "Building ${file}.bin for compute processor ${i}"
+      VERBATIM
+    )
+    list(APPEND files ${file}.bin)
+  endforeach()
+  set(compute_programs
+      ${files}
+      PARENT_SCOPE
+  )
+endfunction()
+
 # ~~~
 # add_hpx_tensix_program(<name>
 #     {SOURCES <files> |
-#      HEADER <file> [NAMESPACE <namespace>] [CALL <types>] [FUNCTION <types>]}
+#      [HEADER <file> [NAMESPACE <namespace>] [CALL <types>] [FUNCTION <types>]]
+#      [COMPUTE_HEADER <file> COMPUTE_NAMESPACE <namespace>
+#       [COMPUTE_FLAGS <flags>] [SIMULATOR]]}
 #     [TARGET <target>]
 #     [DEPENDS <files>]
 #     [LINKER_SCRIPT <file>]
@@ -127,6 +217,16 @@ endforeach()
 #   CALL         function objects called once, see call_kernel
 #   FUNCTION     function objects for the parallel algorithms, see
 #                function_program
+#
+# COMPUTE_HEADER kernels for the three compute processors of the core, which
+#                control its coprocessor (see hpx/async_tensix/kernel/
+#                compute.hpp): loops on tiles, listed with HPX_TENSIX_KERNELS in
+#                COMPUTE_NAMESPACE. With or without a HEADER for the first
+#                processor. Needs tt_metal_llk. The application then has 60 KB
+#                less of the core's memory, and the program has 92 KB
+#   COMPUTE_FLAGS come after those of HPX for these processors
+#   SIMULATOR    for ttsim, which doesn't know everything that a card does. Such
+#                a program is slower on a card, one without this may end ttsim
 #
 # TARGET         builds the program into <target>: the header <name>.hpp in the
 #                current binary directory declares the function <name>(), which
@@ -169,8 +269,11 @@ endforeach()
 # ~~~
 function(add_hpx_tensix_program name)
   cmake_parse_arguments(
-    program "VECTOR_UNIT" "LINKER_SCRIPT;HEADER;NAMESPACE;TARGET;IMAGE"
-    "SOURCES;CALL;FUNCTION;DEPENDS;COMPILE_FLAGS" ${ARGN}
+    program
+    "VECTOR_UNIT;SIMULATOR"
+    "LINKER_SCRIPT;HEADER;NAMESPACE;COMPUTE_HEADER;COMPUTE_NAMESPACE;TARGET;IMAGE"
+    "SOURCES;CALL;FUNCTION;DEPENDS;COMPILE_FLAGS;COMPUTE_FLAGS"
+    ${ARGN}
   )
 
   if(program_UNPARSED_ARGUMENTS)
@@ -181,6 +284,7 @@ function(add_hpx_tensix_program name)
 
   if(program_SOURCES
      AND (program_HEADER
+          OR program_COMPUTE_HEADER
           OR program_NAMESPACE
           OR program_CALL
           OR program_FUNCTION
@@ -192,6 +296,7 @@ function(add_hpx_tensix_program name)
   endif()
 
   if(NOT program_SOURCES
+     AND NOT (program_COMPUTE_HEADER AND NOT program_HEADER)
      AND (NOT program_HEADER
           OR (NOT program_NAMESPACE
               AND NOT program_CALL
@@ -203,16 +308,40 @@ function(add_hpx_tensix_program name)
     )
   endif()
 
-  # a namespace as C++ writes it, for instance app or app::kernels; it ends up
-  # in the generated source of the program
-  if(program_NAMESPACE
-     AND NOT program_NAMESPACE MATCHES
-         "^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$"
+  if((program_COMPUTE_HEADER AND NOT program_COMPUTE_NAMESPACE)
+     OR (NOT program_COMPUTE_HEADER
+         AND (program_COMPUTE_NAMESPACE
+              OR program_COMPUTE_FLAGS
+              OR program_SIMULATOR)
+        )
   )
     hpx_error(
-      "add_hpx_tensix_program(${name}): NAMESPACE ${program_NAMESPACE} isn't the name of a namespace"
+      "add_hpx_tensix_program(${name}): COMPUTE_HEADER and COMPUTE_NAMESPACE need each other, COMPUTE_FLAGS and SIMULATOR need both"
     )
   endif()
+
+  if(NOT program_HEADER
+     AND (program_NAMESPACE
+          OR program_CALL
+          OR program_FUNCTION)
+  )
+    hpx_error(
+      "add_hpx_tensix_program(${name}): NAMESPACE, CALL and FUNCTION need HEADER"
+    )
+  endif()
+
+  # a namespace as C++ writes it, for instance app or app::kernels; it ends up
+  # in the generated source of the program
+  foreach(_option NAMESPACE COMPUTE_NAMESPACE)
+    if(program_${_option}
+       AND NOT program_${_option} MATCHES
+           "^(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$"
+    )
+      hpx_error(
+        "add_hpx_tensix_program(${name}): ${_option} ${program_${_option}} isn't the name of a namespace"
+      )
+    endif()
+  endforeach()
 
   if(program_TARGET)
     if(NOT TARGET ${program_TARGET})
@@ -246,6 +375,26 @@ function(add_hpx_tensix_program name)
     )
   endif()
 
+  if(NOT image AND program_COMPUTE_HEADER)
+    if(NOT tt_metal_llk_FOUND)
+      hpx_error(
+        "add_hpx_tensix_program(${name}): can't find tt_metal_llk (the headers of TheHPXProject/tt-metal for the compute processors), set tt_metal_llk_ROOT to its directory"
+      )
+    endif()
+
+    # the headers have code for one version of the compiler
+    execute_process(
+      COMMAND ${HPX_TENSIX_CXX_COMPILER} --version OUTPUT_VARIABLE version
+    )
+    string(FIND "${version}" "sfpi:${tt_metal_llk_SFPI_VERSION}[" found)
+    if(found EQUAL -1)
+      string(REGEX REPLACE "\n.*" "" version "${version}")
+      hpx_error(
+        "add_hpx_tensix_program(${name}): tt_metal_llk needs version ${tt_metal_llk_SFPI_VERSION} of Tenstorrent's compiler (sfpi), this is ${version}"
+      )
+    endif()
+  endif()
+
   if(NOT HPX_TENSIX_INCLUDE_DIR)
     hpx_error(
       "add_hpx_tensix_program(${name}): can't find hpx/async_tensix/kernel/program.hpp"
@@ -258,10 +407,15 @@ function(add_hpx_tensix_program name)
 
   # A program from the kernels: a handler for each kind of them, tried one after
   # the other
-  if(program_HEADER)
-    get_filename_component(
-      header ${program_HEADER} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
-    )
+  if(NOT program_SOURCES)
+    set(include_header)
+    if(program_HEADER)
+      get_filename_component(
+        header ${program_HEADER} ABSOLUTE BASE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+      )
+      set(include_header "#include \"${header}\"\n")
+      list(APPEND depends ${header})
+    endif()
 
     # the list of the namespace first: CALL and FUNCTION may name kernels that
     # aren't in it, for instance while a header moves to HPX_TENSIX_KERNELS
@@ -282,6 +436,16 @@ function(add_hpx_tensix_program name)
       list(JOIN program_FUNCTION ", " types)
       list(APPEND handlers "tensix::function_program<${types}>()(env, c)")
     endif()
+
+    # the last one, as it takes every command
+    set(start_compute)
+    if(program_COMPUTE_HEADER)
+      set(start_compute
+          "    tensix::compute_processors<tensix::kernel_environment> compute(
+        (tensix::kernel_environment()));\n"
+      )
+      list(APPEND handlers "compute(env, c)")
+    endif()
     list(JOIN handlers "\n                || " handlers)
 
     # file(GENERATE) writes the file only if it changes
@@ -291,15 +455,15 @@ function(add_hpx_tensix_program name)
       CONTENT
         "// Generated by add_hpx_tensix_program(${name}), don't change it
 
+#include <hpx/async_tensix/kernel/compute.hpp>
 #include <hpx/async_tensix/kernel/program.hpp>
 
-#include \"${header}\"
-
+${include_header}
 int main()
 {
     namespace tensix = hpx::tensix::experimental;
-    tensix::serve_commands(
-        tensix::kernel_environment(), [](auto const& env, auto& c) {
+${start_compute}    tensix::serve_commands(
+        tensix::kernel_environment(), [&](auto const& env, auto& c) {
             return ${handlers};
         });
     return 0;
@@ -308,7 +472,33 @@ int main()
     )
 
     set(sources ${output}_program.cpp)
-    list(APPEND depends ${header})
+  endif()
+
+  # The program of the compute processors, compiled for each of them
+  if(program_COMPUTE_HEADER)
+    get_filename_component(
+      compute_header ${program_COMPUTE_HEADER} ABSOLUTE BASE_DIR
+      ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    list(APPEND depends ${compute_header})
+
+    file(
+      GENERATE
+      OUTPUT ${output}_compute.cpp
+      CONTENT
+        "// Generated by add_hpx_tensix_program(${name}), don't change it
+
+#include <hpx/tensix_execution/compute_program.hpp>
+
+#include \"${compute_header}\"
+
+int main()
+{
+    hpx::tensix::experimental::serve_compute_jobs<
+        ${program_COMPUTE_NAMESPACE}::tensix_kernels>();
+}
+"
+    )
   endif()
 
   if(program_LINKER_SCRIPT)
@@ -331,13 +521,24 @@ int main()
 
   # what the program needs doesn't depend on HPX
   file(GLOB headers ${HPX_TENSIX_INCLUDE_DIR}/hpx/async_tensix/kernel/*.hpp)
+  if(program_COMPUTE_HEADER)
+    # one after the other: the order must not depend on whether HPX is
+    # installed, where all are in one directory
+    foreach(module tensix_execution tensix_algorithms/datapar)
+      foreach(dir ${HPX_TENSIX_COMPUTE_INCLUDE_DIRS})
+        file(GLOB_RECURSE compute_headers ${dir}/hpx/${module}/*.hpp)
+        list(APPEND headers ${compute_headers})
+      endforeach()
+    endforeach()
+    list(APPEND headers ${HPX_TENSIX_COMPUTE_LINKER_SCRIPT})
+  endif()
 
   # What the program is made from, for its digest: a text that tells its kind
   # and flags apart, and the files, whose contents count, not their paths. This
   # file is among them, for the flags that every program is compiled with. The
   # generated source of a program from HEADER isn't: it has the header's path,
   # and is made of the header and the kernels, which are.
-  if(program_HEADER)
+  if(NOT program_SOURCES)
     set(text "HEADER")
     if(program_NAMESPACE)
       string(APPEND text " NAMESPACE ${program_NAMESPACE}")
@@ -350,6 +551,12 @@ int main()
     string(APPEND text " VECTOR_UNIT")
   endif()
   string(APPEND text " COMPILE_FLAGS ${program_COMPILE_FLAGS}")
+  if(program_COMPUTE_HEADER)
+    string(APPEND text " COMPUTE_NAMESPACE ${program_COMPUTE_NAMESPACE}"
+           " COMPUTE_FLAGS ${program_COMPUTE_FLAGS}"
+           " SIMULATOR ${program_SIMULATOR}"
+    )
+  endif()
   list(JOIN text " " text)
 
   set(inputs)
@@ -361,7 +568,7 @@ int main()
     )
     list(APPEND inputs ${file})
   endforeach()
-  if(program_HEADER)
+  if(NOT program_SOURCES)
     list(REMOVE_ITEM inputs ${output}_program.cpp)
   endif()
   list(JOIN inputs "\n" inputs_lines)
@@ -391,6 +598,22 @@ int main()
     # digest go to the directory for the builds that take them, too. It depends
     # on this file, which has the flags, and whose contents are in the digest.
     set(programs ${CMAKE_BINARY_DIR}/tensix_programs)
+    set(image_command COMMAND ${HPX_TENSIX_OBJCOPY} -O binary ${output}.elf
+                      ${output}.bin
+    )
+    if(program_COMPUTE_HEADER)
+      add_tensix_compute_programs(
+        ${output} "${program_SIMULATOR}" "${program_COMPUTE_FLAGS}"
+      )
+      # the image: the program, filled up to the mailbox, and behind it the
+      # programs of the three (see main_program_words in tensix_tile.hpp)
+      set(image_command
+          COMMAND ${HPX_TENSIX_OBJCOPY} -O binary --gap-fill 0 --pad-to 0x8000
+          ${output}.elf ${output}_main.bin COMMAND ${CMAKE_COMMAND} -E cat
+          ${output}_main.bin ${output}_compute0.bin ${output}_compute1.bin
+          ${output}_compute2.bin > ${output}.bin
+      )
+    endif()
     add_custom_command(
       OUTPUT ${output}.bin ${output}.digest
       COMMAND
@@ -399,7 +622,7 @@ int main()
         -fno-exceptions -fno-rtti -fno-tree-loop-distribute-patterns -Wall
         -Wextra -nostdlib -Wl,--fatal-warnings -I${HPX_TENSIX_INCLUDE_DIR}
         ${program_COMPILE_FLAGS} -T ${linker_script} ${sources} -o ${output}.elf
-      COMMAND ${HPX_TENSIX_OBJCOPY} -O binary ${output}.elf ${output}.bin
+        ${image_command}
       COMMAND ${CMAKE_COMMAND} -DINPUTS=${output}.inputs
               -DOUTPUT=${output}.digest -P ${HPX_TENSIX_IMAGE_SCRIPT}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${programs}
@@ -412,6 +635,7 @@ int main()
               ${CMAKE_CURRENT_FUNCTION_LIST_FILE}
               ${output}.inputs
               ${HPX_TENSIX_IMAGE_SCRIPT}
+              ${compute_programs}
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
       COMMENT "Building program for Tensix cores ${name}.bin"
       VERBATIM
@@ -426,8 +650,10 @@ int main()
 
   # The program, built into the target: a header that declares the function that
   # returns it, and a source with the image that defines it
-  if(program_HEADER)
-    set(from "the kernels of ${program_HEADER}")
+  if(NOT program_SOURCES)
+    set(from ${program_HEADER} ${program_COMPUTE_HEADER})
+    list(JOIN from " and " from)
+    set(from "the kernels of ${from}")
   else()
     set(from "${program_SOURCES}")
   endif()

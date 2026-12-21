@@ -19,7 +19,7 @@ it out.
 
 A program on the Tensix core is loaded once and then waits for commands. It is
 compiled separately, with Tenstorrent's compiler, and doesn't depend on |hpx|_:
-it only needs the two headers in ``hpx/async_tensix/kernel``, which are plain
+it only needs the headers in ``hpx/async_tensix/kernel``, which are plain
 C++. The |cmake|_ function ``add_hpx_tensix_program`` compiles such a program. It
 is there after ``find_package(HPX)``, if |hpx|_ was built with
 ``HPX_WITH_TENSIX``:
@@ -43,6 +43,10 @@ The options of ``add_hpx_tensix_program`` are:
   any other executor on the CPUs: they are compiled for both sides. ``CALL``
   lists the function objects that are called once, ``FUNCTION`` those for the
   parallel algorithms.
+* ``COMPUTE_HEADER``: A header with kernels for the compute processors of the
+  core, listed with ``HPX_TENSIX_KERNELS`` in ``COMPUTE_NAMESPACE`` (see below).
+  ``COMPUTE_FLAGS`` are additional flags for them. ``SIMULATOR`` compiles them
+  for Tenstorrent's simulator, which doesn't have everything that a card has.
 * ``TARGET``: Builds the program into this target. The generated header
   ``<name>.hpp`` declares the function ``<name>()``, which returns the program,
   so that no file has to be found at run time.
@@ -121,6 +125,67 @@ run one after the other.
 The futures become ready in the same way as those of the module
 :ref:`async_cuda <modules_async_cuda>`: the worker threads of the first thread
 pool poll for the end of the commands between two tasks.
+
+Kernels on the compute processors
+=================================
+
+The kernels so far run on the first processor of a Tensix core. Three more, the
+compute processors, control the coprocessor of the core, which calculates with
+tiles of 1,024 values. Kernels for them use the tile pack of the module
+:ref:`tensix_execution <modules_tensix_execution>`, mostly through the datapar
+loops of :ref:`tensix_algorithms <modules_tensix_algorithms>`. They are written
+as function objects and listed like all others, but in a header of their own:
+
+.. code-block:: c++
+
+    // tiles.hpp
+    #include <hpx/async_tensix/kernel/compute.hpp>
+    #include <hpx/async_tensix/kernel/kernel_list.hpp>
+    #include <hpx/tensix_algorithms/datapar/for_each.hpp>
+
+    namespace tiles {
+
+        struct scale
+        {
+            std::uint32_t data, count;    // an address in the core's memory
+            float factor;
+
+            void operator()() const
+            {
+                tensix::experimental::datapar::for_each_n(
+                    hpx::tensix::experimental::core_pointer<float>(data), count,
+                    [f = *this](auto& v) { v = v * f.factor; });
+            }
+        };
+
+        HPX_TENSIX_KERNELS(scale);
+    }
+
+.. code-block:: cmake
+
+    add_hpx_tensix_program(app_program
+        HEADER kernels.hpp NAMESPACE app    # for the first processor, optional
+        COMPUTE_HEADER tiles.hpp COMPUTE_NAMESPACE tiles
+        TARGET app)
+
+.. code-block:: c++
+
+    // the application
+    tensix::tensix_executor exec(pool.acquire(app_program()));
+    hpx::future<void> f = hpx::async(exec, tiles::scale{address, 5000, 2.0f});
+
+The first processor still takes the commands. It hands those that it has no
+kernel for to the compute processors, which it has started once, and waits until
+all three have finished. So the kernels of a core run one after the other, on
+whichever processors. Handing one over takes about 300 cycles.
+
+- All three processors run the same kernel, each does its part. The control flow
+  of a kernel must not depend on values that only one of them has.
+- Such a program has 92 KB, 60 KB of them at the end of the core's memory.
+  ``block_allocator`` leaves them out; ``tensix_core::data_end`` returns where
+  they begin. Each processor has 16 KB for its code.
+- ``algorithm<F>`` entries aren't possible, as they work element by element.
+- A program without ``SIMULATOR`` is for a card, and may end the simulator.
 
 Without a card
 ==============
