@@ -209,10 +209,15 @@ namespace {
         for (int i = 0; i != 3; ++i)
             asked.push_back(hpx::async([&] { return pool->acquire(p); }));
 
-        std::set<std::uint32_t> positions;
+        // Keeps all of them until the end: a request that starts late would
+        // otherwise get a core that was given back, without a load
+        std::vector<tensix::leased_targets> leases;
         for (auto& f : asked)
+            leases.push_back(f.get());
+
+        std::set<std::uint32_t> positions;
+        for (tensix::leased_targets const& t : leases)
         {
-            tensix::leased_targets const t = f.get();
             HPX_TEST_EQ(t.targets.size(), 1u);
             if (t.targets.empty())
                 continue;
