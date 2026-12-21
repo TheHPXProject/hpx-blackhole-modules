@@ -9,9 +9,11 @@
 # .github/workflows/tensix_image.yml, two targets:
 #
 # build-env  Ubuntu 24.04 with what HPX needs to build, Tenstorrent's compiler
-#            for the Tensix cores (sfpi, in /opt/tenstorrent/sfpi) and its
-#            simulator (ttsim, in /opt/tenstorrent/ttsim). The CI of this
-#            repository builds HPX with the modules in it.
+#            for the Tensix cores (sfpi, in /opt/tenstorrent/sfpi), its
+#            simulator (ttsim, in /opt/tenstorrent/ttsim) and the headers of
+#            tt-metal for the compute processors (tt_metal_llk, in
+#            /opt/tenstorrent/tt-metal). The CI of this repository builds HPX
+#            with the modules in it.
 # hpx        build-env and HPX with the distributed runtime, the TCP
 #            parcelport and supervision, built with the modules of this
 #            repository (the build context) and installed in /opt/hpx.
@@ -65,7 +67,30 @@ RUN set -eu; \
 ENV SFPI_ROOT=/opt/tenstorrent/sfpi
 ENV TTSIM_ROOT=/opt/tenstorrent/ttsim
 
-LABEL org.opencontainers.image.description="Build environment for HPX with the Tensix cores of Blackhole cards, simulated (sfpi ${SFPI_VERSION}, ttsim ${TTSIM_VERSION})"
+# The headers of tt-llk and of tt-metal's LLK API, for programs that run on the
+# compute processors: the CMake package tt_metal_llk of our fork of tt-metal,
+# which installs them from v0.85.0-rc1. Only headers, tt-metal isn't built.
+ARG TT_METAL_REF=a75cf7f58848b1345a3569ca3d998478f754ca38
+RUN set -eu; \
+    git init -q /tmp/tt-metal; \
+    cd /tmp/tt-metal; \
+    git remote add origin https://github.com/TheHPXProject/tt-metal.git; \
+    git sparse-checkout set --no-cone /LICENSE /tt_metal/sfpi-version \
+        /tt_metal/llk_headers/ /tt_metal/tt-llk/ /tt_metal/hw/ \
+        /tt_metal/hostdevcommon/; \
+    git fetch -q --depth 1 --filter=blob:none origin "${TT_METAL_REF}"; \
+    git checkout -q FETCH_HEAD; \
+    grep -q "^sfpi_version='${SFPI_VERSION}'" tt_metal/sfpi-version; \
+    cmake -S tt_metal/llk_headers -B build \
+        -DCMAKE_INSTALL_PREFIX=/opt/tenstorrent/tt-metal; \
+    cmake --install build; \
+    cd /; \
+    rm -rf /tmp/tt-metal
+
+# found by find_package(tt_metal_llk)
+ENV tt_metal_llk_ROOT=/opt/tenstorrent/tt-metal
+
+LABEL org.opencontainers.image.description="Build environment for HPX with the Tensix cores of Blackhole cards, simulated (sfpi ${SFPI_VERSION}, ttsim ${TTSIM_VERSION}, headers of tt-metal ${TT_METAL_REF})"
 
 ###############################################################################
 FROM build-env AS hpx

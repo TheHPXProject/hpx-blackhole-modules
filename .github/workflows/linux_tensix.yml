@@ -28,11 +28,12 @@ concurrency:
 
 jobs:
   build:
-    # Ubuntu 24.04 with HPX's build dependencies, Tenstorrent's compiler (sfpi)
-    # and its simulator (ttsim), see docker/tensix.Dockerfile. The tag pins the
-    # versions of both: a newer sfpi or ttsim comes with a change here.
+    # Ubuntu 24.04 with HPX's build dependencies, Tenstorrent's compiler (sfpi),
+    # its simulator (ttsim) and the headers of tt-metal for the compute
+    # processors (llk), see docker/tensix.Dockerfile. The tag pins the versions
+    # of all three: a newer one comes with a change here.
     runs-on: ubuntu-latest
-    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.6.0-ttsim-1.19.0
+    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.6.0-ttsim-1.19.0-llk-a75cf7f5
 
     steps:
     - uses: actions/checkout@v7

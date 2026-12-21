@@ -9,7 +9,8 @@
 # organization:
 #
 # ghcr.io/thehpxproject/hpx-tensix-build-env  Ubuntu 24.04, what HPX needs to
-#     build, sfpi and ttsim; the CI of this repository runs in it
+#     build, sfpi, ttsim and the headers of tt-metal for the compute
+#     processors; the CI of this repository runs in it
 # ghcr.io/thehpxproject/hpx-tensix            that and HPX, built with the
 #     modules of this repository, installed in /opt/hpx; for the CI of
 #     applications that use the modules, like AccretiX
@@ -24,7 +25,8 @@
 # Tags of hpx-tensix:
 # * <modules commit>-hpx-<HPX ref>: fixed, for pinning a build environment
 # * the input image_tag (default: latest): moves with every run
-# Tags of hpx-tensix-build-env: sfpi-<version>-ttsim-<version>, and latest
+# Tags of hpx-tensix-build-env: sfpi-<version>-ttsim-<version>-llk-<commit of
+# our fork of tt-metal>, and latest
 
 name: Tensix images
 
@@ -97,12 +99,13 @@ jobs:
         modules_commit=$(git rev-parse HEAD)
         sfpi=$(sed -n 's/^ARG SFPI_VERSION=//p' docker/tensix.Dockerfile)
         ttsim=$(sed -n 's/^ARG TTSIM_VERSION=//p' docker/tensix.Dockerfile)
+        llk=$(sed -n 's/^ARG TT_METAL_REF=//p' docker/tensix.Dockerfile)
         echo "hpx_commit=$hpx_commit" >> "$GITHUB_OUTPUT"
         echo "modules_commit=$modules_commit" >> "$GITHUB_OUTPUT"
         echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
         {
           echo "env_tags<<EOF"
-          echo "$BUILD_ENV_IMAGE:sfpi-$sfpi-ttsim-$ttsim"
+          echo "$BUILD_ENV_IMAGE:sfpi-$sfpi-ttsim-$ttsim-llk-${llk:0:8}"
           echo "$BUILD_ENV_IMAGE:latest"
           echo "EOF"
           echo "hpx_tags<<EOF"

@@ -31,7 +31,7 @@ jobs:
     # them changes: the version is in tt_metal/sfpi-version of the tt-metal that
     # run_kernels.sh uses.
     runs-on: ubuntu-latest
-    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.6.0-ttsim-1.19.0
+    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.6.0-ttsim-1.19.0-llk-a75cf7f5
     timeout-minutes: 45
 
     strategy:
