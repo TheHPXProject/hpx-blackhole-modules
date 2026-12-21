@@ -33,3 +33,7 @@ stored at 16-byte aligned addresses (``memory_alignment_v``); a one-lane pack,
 ``simd<float, simd_abi::scalar>``, does the elements before and after them,
 and only the pack processor stores it. The module's global header leaves the
 pack out: it isn't for the CPUs of the card.
+
+``hpx/tensix_execution/compute_program.hpp`` is the main loop of these
+processors. ``add_hpx_tensix_program`` compiles it with the kernels of its
+``COMPUTE_HEADER``, see :ref:`async_tensix <modules_async_tensix>`.

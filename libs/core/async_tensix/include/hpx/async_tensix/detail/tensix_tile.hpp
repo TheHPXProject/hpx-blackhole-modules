@@ -13,6 +13,7 @@
 #include <hpx/async_tensix/kernel/protocol.hpp>
 #include <hpx/modules/errors.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -70,11 +71,32 @@ namespace hpx::tensix::experimental::detail {
         return first_l1_window + column * 10 + (y - 2);
     }
 
+    // The programs for the compute processors follow the program itself in its
+    // image, which is filled up to the address of the mailbox then.
+    inline constexpr std::size_t main_program_words = mailbox_address / 4;
+    inline constexpr std::size_t compute_program_words =
+        num_compute_processors * compute_program_size / 4;
+
+    inline bool has_compute_programs(
+        std::vector<std::uint32_t> const& words) noexcept
+    {
+        return words.size() > main_program_words;
+    }
+
+    // see device_memory::data_end
+    inline std::uint32_t get_data_end(
+        std::vector<std::uint32_t> const& words) noexcept
+    {
+        return has_compute_programs(words) ? compute_program_address : l1_size;
+    }
+
     // A program has to fit below the mailbox, which it uses to receive
     // commands
     inline void check_program(std::vector<std::uint32_t> const& words)
     {
-        check(!words.empty() && words.size() * 4 <= mailbox_address,
+        check(!words.empty() &&
+                (!has_compute_programs(words) ||
+                    words.size() == main_program_words + compute_program_words),
             "the program for the Tensix core is empty or too large");
     }
 
@@ -120,15 +142,26 @@ namespace hpx::tensix::experimental::detail {
         constexpr std::size_t rest = firmware_end / 4;
         check(program.size() > rest, "the program is too short");
 
-        tile.write(0, program.data(), hole);
-        tile.write(firmware_end, program.data() + rest, program.size() - rest);
+        auto const write = [&](std::uint32_t const address,
+                               std::uint32_t const* const words,
+                               std::size_t const n) {
+            tile.write(address, words, n);
 
-        std::vector<std::uint32_t> written(program.size());
-        tile.read(0, written.data(), written.size());
-        for (std::size_t i = 0; i != program.size(); ++i)
-        {
-            check((i >= hole && i < rest) || written[i] == program[i],
+            std::vector<std::uint32_t> written(n);
+            tile.read(address, written.data(), n);
+            check(std::equal(written.begin(), written.end(), words),
                 "the program wasn't written correctly");
+        };
+
+        // The main loop of the program starts the compute processors.
+        std::size_t const size =
+            (std::min) (program.size(), main_program_words);
+        write(0, program.data(), hole);
+        write(firmware_end, program.data() + rest, size - rest);
+        if (has_compute_programs(program))
+        {
+            write(compute_program_address, program.data() + main_program_words,
+                compute_program_words);
         }
 
         std::uint32_t const value = read_word(tile, soft_reset) & ~processor_b;

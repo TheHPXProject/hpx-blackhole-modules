@@ -9,6 +9,7 @@
 #pragma once
 
 #include <hpx/config.hpp>
+#include <hpx/async_tensix/kernel/compute.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -84,4 +85,12 @@ namespace hpx::tensix::experimental {
     private:
         std::uint32_t address_ = 0;
     };
+
+    // see kernel/compute.hpp
+    template <typename T>
+    T* core_pointer(std::uint32_t const address) noexcept
+    {
+        void* const p = detail::simulated_l1 + address;
+        return static_cast<T*>(p);
+    }
 }    // namespace hpx::tensix::experimental

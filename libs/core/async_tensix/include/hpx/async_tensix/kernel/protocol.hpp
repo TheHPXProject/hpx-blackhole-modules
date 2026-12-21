@@ -33,9 +33,26 @@ namespace hpx::tensix::experimental {
     inline constexpr std::uint32_t buffer_address = 0x9000;
     inline constexpr std::uint32_t buffer_size = 0x1000;
 
-    /// The memory from here to l1_size belongs to the application.
+    /// The memory from here to l1_size belongs to the application, or to
+    /// compute_program_address if the program has programs for the compute
+    /// processors.
     inline constexpr std::uint32_t data_address = 0x10000;
     inline constexpr std::uint32_t l1_size = 1536 * 1024;
+
+    /// The three compute processors of the core (RISCV T0 to T2) each have a
+    /// program of their own, at the end of the memory: 16 KB of code, and 4 KB
+    /// for the initial values of their global data.
+    inline constexpr std::uint32_t num_compute_processors = 3;
+    inline constexpr std::uint32_t compute_program_size = 20 * 1024;
+    inline constexpr std::uint32_t compute_program_address =
+        l1_size - num_compute_processors * compute_program_size;
+
+    /// How the main loop of the program (see serve_commands) hands a command
+    /// to the compute processors, and gets its results. In the memory of the
+    /// core at compute_job_address, only if there are programs for them.
+    struct compute_job;
+    inline constexpr std::uint32_t compute_job_address =
+        buffer_address + buffer_size;
 
     ///////////////////////////////////////////////////////////////////////////
     /// How a command has ended
@@ -93,6 +110,29 @@ namespace hpx::tensix::experimental {
         command commands[slots];
     };
     static_assert(sizeof(mailbox) == 128 + mailbox::slots * sizeof(command));
+
+    struct compute_job
+    {
+        static constexpr std::uint32_t ready = 0x54494c45;
+
+        // written by the main loop, the sequence number last
+        std::uint32_t sequence;
+        std::uint32_t operation;
+        std::uint32_t arguments[command::max_arguments];
+
+        // written by compute processor 1
+        std::uint32_t known;    // whether it has a kernel for the operation
+        std::uint32_t results[command::max_results];
+
+        // Written by each compute processor: 'ready' once it waits for jobs,
+        // then the sequence number of the last job it has finished. 16 bytes
+        // apart, the size of a cache line, as each has a cache of its own.
+        struct alignas(16) state
+        {
+            std::uint32_t done;
+        } states[num_compute_processors];
+    };
+    static_assert(compute_job_address + sizeof(compute_job) <= data_address);
 
     // The value of mailbox::completed: the number of commands, modulo 2^31, and
     // in the lowest bit whether any of them has failed so far. The application
