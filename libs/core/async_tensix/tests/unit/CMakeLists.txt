@@ -6,8 +6,8 @@
 
 set(tests tensix_core_pool tensix_executor)
 
-# Needs no Tensix core, so it isn't run in ttsim below
-set(host_tests tensix_core_lock)
+# Need no Tensix core, so they aren't run in ttsim below
+set(host_tests tensix_card_node tensix_core_lock)
 
 set(tensix_core_pool_PARAMETERS THREADS_PER_LOCALITY 4)
 set(tensix_executor_PARAMETERS THREADS_PER_LOCALITY 4)
