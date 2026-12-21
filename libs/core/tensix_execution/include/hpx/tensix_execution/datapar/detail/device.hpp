@@ -206,6 +206,9 @@ namespace tensix::experimental::backend {
     // every operation initializes its kernel first. The kernels for one tile
     // and those for a tile and a scalar work in place: the tile is copied
     // first if the result has a slot of its own.
+    //
+    // The operations are out of line: a TRISC has 16 KB for its program, and
+    // each of them runs for hundreds of cycles.
 #if defined(LLK_TRISC_MATH)
     inline constexpr bool approximate = false;
     inline constexpr bool fp32 = true;
@@ -225,7 +228,8 @@ namespace tensix::experimental::backend {
         dst_sync, fp32, fn, templates, a, b, r, ckernel::VectorMode::RC)
 
     // copy_dest_values
-    inline void copy_tile(std::uint32_t r, std::uint32_t a) noexcept
+    [[gnu::noinline]] inline void copy_tile(
+        std::uint32_t r, std::uint32_t a) noexcept
     {
         if (r == a)
             return;
@@ -237,7 +241,7 @@ namespace tensix::experimental::backend {
 
     // add_binary_tile, sub_binary_tile
     template <ckernel::BinaryOp Op>
-    inline void add_sub_tiles(
+    [[gnu::noinline]] inline void add_sub_tiles(
         std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
         SFPU_BINARY_INIT_FN(
@@ -247,7 +251,7 @@ namespace tensix::experimental::backend {
     }
 
     // mul_binary_tile
-    inline void mul_tiles(
+    [[gnu::noinline]] inline void mul_tiles(
         std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
         constexpr auto mul = ckernel::BinaryOp::MUL;
@@ -258,7 +262,7 @@ namespace tensix::experimental::backend {
     }
 
     // div_binary_tile
-    inline void div_tiles(
+    [[gnu::noinline]] inline void div_tiles(
         std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
         constexpr auto div = ckernel::BinaryOp::DIV;
@@ -270,7 +274,7 @@ namespace tensix::experimental::backend {
 
     // binary_max_tile, binary_min_tile
     template <bool IsMax>
-    inline void max_min_tiles(
+    [[gnu::noinline]] inline void max_min_tiles(
         std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
         SFPU_BINARY_INIT_FN(max, ckernel::sfpu::binary_max_min_init, (IsMax));
@@ -280,7 +284,7 @@ namespace tensix::experimental::backend {
 
     // eq_binary_tile, ne_binary_tile, lt_binary_tile, ...: 1 or 0
     template <::SfpuType Op>
-    inline void compare_tiles(
+    [[gnu::noinline]] inline void compare_tiles(
         std::uint32_t r, std::uint32_t a, std::uint32_t b) noexcept
     {
         ckernel::llk_math_eltwise_binary_sfpu_init<Op>();
@@ -290,7 +294,8 @@ namespace tensix::experimental::backend {
 
     // add_unary_tile, sub_unary_tile, mul_unary_tile, rsub_unary_tile
     template <int Op>
-    inline void scalar_arithmetic(std::uint32_t r, float s) noexcept
+    [[gnu::noinline]] inline void scalar_arithmetic(
+        std::uint32_t r, float s) noexcept
     {
         TENSIX_SIMD_UNARY_INIT(unused);
         TENSIX_SIMD_UNARY(calculate_binop_with_scalar,
@@ -300,7 +305,8 @@ namespace tensix::experimental::backend {
 
     // unary_max_tile, unary_min_tile
     template <bool IsMax>
-    inline void scalar_max_min(std::uint32_t r, float s) noexcept
+    [[gnu::noinline]] inline void scalar_max_min(
+        std::uint32_t r, float s) noexcept
     {
         SFPU_UNARY_INIT_FN(
             unary_max, ckernel::sfpu::unary_max_min_init, (IsMax));
@@ -521,7 +527,7 @@ namespace tensix::experimental::backend {
     }
 
     // where_tile: m ? t : f
-    inline void select([[maybe_unused]] std::uint32_t r,
+    [[gnu::noinline]] inline void select([[maybe_unused]] std::uint32_t r,
         [[maybe_unused]] std::uint32_t m, [[maybe_unused]] std::uint32_t t,
         [[maybe_unused]] std::uint32_t f) noexcept
     {
@@ -534,7 +540,7 @@ namespace tensix::experimental::backend {
     }
 
     // addcmul_tile: c + 1 * a * b (mac_tile has fixed slots)
-    inline void fma([[maybe_unused]] std::uint32_t r,
+    [[gnu::noinline]] inline void fma([[maybe_unused]] std::uint32_t r,
         [[maybe_unused]] std::uint32_t a, [[maybe_unused]] std::uint32_t b,
         [[maybe_unused]] std::uint32_t c) noexcept
     {
