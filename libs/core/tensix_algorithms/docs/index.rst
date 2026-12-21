@@ -177,14 +177,15 @@ packer take only aligned tiles; elsewhere every element is done alone. They
 return the ends of the ranges (``in_out_result``, ``in_in_out_result``).
 
 A loop step has four tiles of the register file for its packs, and every pack,
-copies and temporaries included, takes one until it is destroyed. Function
-objects should therefore take their packs by ``const`` reference:
+copies and temporaries included, takes one until it is destroyed (an operator
+with a temporary operand reuses its tile). Function objects should therefore take
+their packs by ``const`` reference:
 
 .. code-block:: c++
 
     // the two inputs and two temporaries: all four tiles
     dp::transform_n(first1, count, first2, dest,
-        [](auto const& a, auto const& b) { return (a + b) * 0.5f; });
+        [](auto const& a, auto const& b) { return a * 2.0f + b * 3.0f; });
 
 ``reduce_n`` and ``reduce`` (``datapar/reduce.hpp``) combine the elements and an
 initial value: the tiles element by element into one tile, which is reduced to a
@@ -200,9 +201,28 @@ specified:
     float const largest = dp::reduce_n(
         first, count, first[0], tensix::experimental::maximum());
 
-So far there are ``for_each``, ``transform`` and ``reduce``. The unit tests
-``datapar_for_each``, ``datapar_transform`` and ``datapar_reduce`` check them
-against |hpx|_'s algorithms with the CPU model of the tile pack.
+``transform_reduce_n`` and ``transform_reduce``
+(``datapar/transform_reduce.hpp``) do the same with the results of a function
+object, for one and for two inputs. With two inputs and no operations it is the
+sum of the products. The accumulator takes one tile, so with two inputs one is
+left for the result of the function object:
+
+.. code-block:: c++
+
+    float const dot = dp::transform_reduce_n(first1, count, first2, 0.0f);
+
+    float const squares = dp::transform_reduce_n(
+        first1, count, first2, 0.0f, std::plus<>(),
+        [](auto const& a, auto const& b) {
+            auto d = a - b;
+            d *= d;
+            return d;
+        });
+
+So far there are ``for_each``, ``transform``, ``reduce`` and
+``transform_reduce``. The unit tests ``datapar_for_each``,
+``datapar_transform``, ``datapar_reduce`` and ``datapar_transform_reduce`` check
+them against |hpx|_'s algorithms with the CPU model of the tile pack.
 The global header of the module leaves these headers out.
 
 Example

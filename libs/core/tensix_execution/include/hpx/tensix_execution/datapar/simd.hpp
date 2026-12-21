@@ -694,6 +694,18 @@ namespace tensix::experimental {
         T x, simd<T, simd_abi::scalar> y) noexcept                             \
     {                                                                          \
         return x sym T(y);                                                     \
+    }                                                                          \
+    template <typename T>                                                      \
+    simd<T, simd_abi::scalar>& operator sym##=(                                \
+        simd<T, simd_abi::scalar>& x, simd<T, simd_abi::scalar> y) noexcept    \
+    {                                                                          \
+        return x = x sym y;                                                    \
+    }                                                                          \
+    template <typename T>                                                      \
+    simd<T, simd_abi::scalar>& operator sym##=(                                \
+        simd<T, simd_abi::scalar>& x, T y) noexcept                            \
+    {                                                                          \
+        return x = x sym y;                                                    \
     }
     TENSIX_SIMD_SCALAR_BINARY(+)
     TENSIX_SIMD_SCALAR_BINARY(-)

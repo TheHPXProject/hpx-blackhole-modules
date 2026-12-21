@@ -19,6 +19,7 @@ set(tensix_algorithms_headers
     hpx/tensix_algorithms/datapar/reduce.hpp
     hpx/tensix_algorithms/datapar/result_types.hpp
     hpx/tensix_algorithms/datapar/transform.hpp
+    hpx/tensix_algorithms/datapar/transform_reduce.hpp
     hpx/tensix_algorithms/target_ptr.hpp
     hpx/tensix_algorithms/traits/access_target.hpp
     hpx/tensix_algorithms/transfer.hpp
@@ -34,6 +35,7 @@ add_hpx_module(
     "hpx/tensix_algorithms/datapar/reduce.hpp"
     "hpx/tensix_algorithms/datapar/result_types.hpp"
     "hpx/tensix_algorithms/datapar/transform.hpp"
+    "hpx/tensix_algorithms/datapar/transform_reduce.hpp"
   HEADERS ${tensix_algorithms_headers}
   MODULE_DEPENDENCIES
     hpx_algorithms

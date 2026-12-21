@@ -13,9 +13,10 @@
 ///
 /// A loop step has 4 tiles of Dst for its packs, and each pack, copies and
 /// temporaries included, takes one until it is destroyed: f should take its
-/// packs by const reference. f(a, b) returning (a + b) * 0.5f needs all four
-/// (the two inputs and two temporaries); with a and b taken by value it
-/// would need six, and the program stops.
+/// packs by const reference. An operator with a temporary operand reuses its
+/// tile, so f(a, b) returning (a + b) * 0.5f needs three, and a * 2.0f +
+/// b * 3.0f all four (the two inputs and two temporaries); with a and b taken
+/// by value the latter would need six, and the program stops.
 
 #pragma once
 
