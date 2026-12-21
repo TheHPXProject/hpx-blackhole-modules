@@ -8,10 +8,14 @@ set(tests tensix_algorithms)
 
 set(tensix_algorithms_PARAMETERS THREADS_PER_LOCALITY 4)
 
+# The datapar loops with the host model of the tile pack: no Tensix core, so not
+# run in ttsim below
+set(host_tests datapar_for_each)
+
 # the test helpers of the module async_tensix
 set(common_dir ${CMAKE_CURRENT_SOURCE_DIR}/../../../async_tensix/tests/common)
 
-foreach(test ${tests})
+foreach(test ${tests} ${host_tests})
   set(sources ${test}.cpp)
 
   source_group("Source Files" FILES ${sources})

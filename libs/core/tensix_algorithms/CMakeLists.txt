@@ -8,9 +8,13 @@ if(NOT HPX_WITH_TENSIX)
   return()
 endif()
 
+# The datapar loops in datapar/ are plain C++ for the Tensix programs (and, with
+# the host model of the tile pack, for tests on the CPU): they include no header
+# of HPX, and the global header of the module leaves them out
 set(tensix_algorithms_headers
     hpx/tensix_algorithms/algorithms.hpp
     hpx/tensix_algorithms/block_allocator.hpp
+    hpx/tensix_algorithms/datapar/for_each.hpp
     hpx/tensix_algorithms/target_ptr.hpp
     hpx/tensix_algorithms/traits/access_target.hpp
     hpx/tensix_algorithms/transfer.hpp
@@ -21,6 +25,7 @@ include(HPX_AddModule)
 add_hpx_module(
   core tensix_algorithms
   GLOBAL_HEADER_GEN ON
+  EXCLUDE_FROM_GLOBAL_HEADER "hpx/tensix_algorithms/datapar/for_each.hpp"
   HEADERS ${tensix_algorithms_headers}
   MODULE_DEPENDENCIES
     hpx_algorithms
@@ -34,6 +39,7 @@ add_hpx_module(
     hpx_functional
     hpx_futures
     hpx_iterator_support
+    hpx_tensix_execution
     hpx_thread_support
     hpx_timing
   CMAKE_SUBDIRS examples tests

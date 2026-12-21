@@ -149,6 +149,30 @@ The halo also has room before the first and after the last element of the vector
 The application writes these elements with ``set_outer_halo(u, &before,
 &after)``. A function object then needs no checks for the ends.
 
+Datapar loops
+=============
+
+The headers in ``hpx/tensix_algorithms/datapar`` are the loops of the
+algorithms for the Tensix cores themselves: plain C++ on the tile pack of the
+module :ref:`tensix_execution <modules_tensix_execution>`, compiled into a
+Tensix program, with no header of |hpx|_. |hpx|_'s algorithm stays on the CPU
+and hands each core its chunk; the loop runs the function object over the
+chunk as packs, as |hpx|_'s own datapar loops do on the CPU:
+
+.. code-block:: c++
+
+    #include <hpx/tensix_algorithms/datapar/for_each.hpp>
+
+    namespace dp = tensix::experimental::datapar;
+
+    // single elements until first is aligned for a tile, whole tiles, then
+    // single elements for the rest; each pack is stored back
+    dp::for_each_n(first, count, [](auto& v) { v = v * 3.0f - 2.0f; });
+
+So far there is ``for_each``. The unit test ``datapar_for_each`` checks it
+against ``hpx::for_each`` with the CPU model of the tile pack. The global
+header of the module leaves these headers out.
+
 Example
 =======
 
