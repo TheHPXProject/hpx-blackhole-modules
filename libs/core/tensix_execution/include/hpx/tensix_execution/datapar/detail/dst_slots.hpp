@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace tensix::experimental::detail {
@@ -66,9 +67,9 @@ namespace tensix::experimental::detail {
     // returns whether the section has to be closed
     inline bool give_slot(std::uint32_t s) noexcept
     {
-        bool has_store = false;
-        for (std::uint32_t i = 0; i != allocator.num_pending; ++i)
-            has_store |= allocator.pending[i].slot == s;
+        bool const has_store = std::any_of(allocator.pending,
+            allocator.pending + allocator.num_pending,
+            [s](pending_store const& p) { return p.slot == s; });
         if (!has_store)
             allocator.free_mask |= 1u << s;
         return --allocator.live == 0;
