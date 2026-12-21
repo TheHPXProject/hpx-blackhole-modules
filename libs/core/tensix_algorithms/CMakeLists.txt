@@ -14,7 +14,10 @@ endif()
 set(tensix_algorithms_headers
     hpx/tensix_algorithms/algorithms.hpp
     hpx/tensix_algorithms/block_allocator.hpp
+    hpx/tensix_algorithms/datapar/detail/is_tile_aligned.hpp
     hpx/tensix_algorithms/datapar/for_each.hpp
+    hpx/tensix_algorithms/datapar/result_types.hpp
+    hpx/tensix_algorithms/datapar/transform.hpp
     hpx/tensix_algorithms/target_ptr.hpp
     hpx/tensix_algorithms/traits/access_target.hpp
     hpx/tensix_algorithms/transfer.hpp
@@ -25,7 +28,10 @@ include(HPX_AddModule)
 add_hpx_module(
   core tensix_algorithms
   GLOBAL_HEADER_GEN ON
-  EXCLUDE_FROM_GLOBAL_HEADER "hpx/tensix_algorithms/datapar/for_each.hpp"
+  EXCLUDE_FROM_GLOBAL_HEADER
+    "hpx/tensix_algorithms/datapar/for_each.hpp"
+    "hpx/tensix_algorithms/datapar/result_types.hpp"
+    "hpx/tensix_algorithms/datapar/transform.hpp"
   HEADERS ${tensix_algorithms_headers}
   MODULE_DEPENDENCIES
     hpx_algorithms

@@ -169,9 +169,27 @@ chunk as packs, as |hpx|_'s own datapar loops do on the CPU:
     // single elements for the rest; each pack is stored back
     dp::for_each_n(first, count, [](auto& v) { v = v * 3.0f - 2.0f; });
 
-So far there is ``for_each``. The unit test ``datapar_for_each`` checks it
-against ``hpx::for_each`` with the CPU model of the tile pack. The global
-header of the module leaves these headers out.
+``transform_n`` and ``transform`` (``datapar/transform.hpp``) do the same for
+``hpx::transform`` with one and with two inputs: ``f`` gets the packs of the
+inputs and returns the pack that is stored. Whole tiles are taken only where
+all ranges are aligned for a tile at the same element, as the unpacker and the
+packer take only aligned tiles; elsewhere every element is done alone. They
+return the ends of the ranges (``in_out_result``, ``in_in_out_result``).
+
+A loop step has four tiles of the register file for its packs, and every pack,
+copies and temporaries included, takes one until it is destroyed. Function
+objects should therefore take their packs by ``const`` reference:
+
+.. code-block:: c++
+
+    // the two inputs and two temporaries: all four tiles
+    dp::transform_n(first1, count, first2, dest,
+        [](auto const& a, auto const& b) { return (a + b) * 0.5f; });
+
+So far there are ``for_each`` and ``transform``. The unit tests
+``datapar_for_each`` and ``datapar_transform`` check them against
+``hpx::for_each`` and ``hpx::transform`` with the CPU model of the tile pack.
+The global header of the module leaves these headers out.
 
 Example
 =======

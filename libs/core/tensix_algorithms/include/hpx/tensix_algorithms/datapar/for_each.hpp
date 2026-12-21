@@ -14,24 +14,14 @@
 
 #pragma once
 
+#include <hpx/tensix_algorithms/datapar/detail/is_tile_aligned.hpp>
 #include <hpx/tensix_execution/datapar/simd.hpp>
 
 #include <cstddef>
-#include <cstdint>
 
 namespace tensix::experimental::datapar {
 
     namespace detail {
-
-        // whether the unpacker and the packer can take a tile at p
-        template <typename T>
-        bool is_tile_aligned(T const* p) noexcept
-        {
-            using tile = simd<T, simd_abi::tile>;
-            return reinterpret_cast<std::uintptr_t>(p) %
-                memory_alignment_v<tile> ==
-                0;
-        }
 
         // one element: a pack of one lane, stored by TRISC2 only
         template <typename T, typename F>
