@@ -15,8 +15,11 @@ on its RISC-V CPUs.
 
 * ``async_tensix``: runs kernels on the Tensix cores, see its `documentation
   <libs/core/async_tensix/docs/index.rst>`_.
-* ``tensix_algorithms``: runs ``hpx::for_each`` on the Tensix cores, see its
-  `documentation <libs/core/tensix_algorithms/docs/index.rst>`_. The example
+* ``tensix_execution``: the tile pack for the datapar loops on the Tensix
+  cores, see its `documentation <libs/core/tensix_execution/docs/index.rst>`_.
+* ``tensix_algorithms``: runs ``hpx::for_each`` on the Tensix cores, and has
+  the datapar loops for them, see its `documentation
+  <libs/core/tensix_algorithms/docs/index.rst>`_. The example
   ``1d_stencil_4_tensix`` is a 1D stencil.
 * ``parcelport_blackhole``: connects the localities on the four CPUs of a card
   over the network of the chip, see its `documentation

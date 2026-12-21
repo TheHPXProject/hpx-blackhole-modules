@@ -1,0 +1,94 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// The allocation of tile slots in Dst, shared by all backends.
+//
+// Dst holds 8 tiles of 32-bit values. With DstSync::SyncHalf the math thread
+// fills one half (4 tiles) while the packer empties the other, so a loop step
+// has 4 slots. A *dest section* opens when the first pack of a loop step is
+// created and closes when the last one is destroyed: in a loop step that is
+// the end of each iteration, when its packs go out of scope. Stores are
+// deferred to the close of the section, and a slot that has a pending store
+// isn't reused before that.
+
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+
+namespace tensix::experimental::detail {
+
+#if !defined(TENSIX_SIMD_DST_SLOTS)
+#define TENSIX_SIMD_DST_SLOTS 4
+#endif
+
+    inline constexpr std::uint32_t dst_slots = TENSIX_SIMD_DST_SLOTS;
+    inline constexpr std::uint32_t invalid_slot = 0xff;
+    inline constexpr std::uint32_t max_pending = 2 * dst_slots;
+
+    struct pending_store
+    {
+        std::uint32_t slot;
+        void* address;
+    };
+
+    struct dst_slot_allocator
+    {
+        std::uint32_t free_mask = (1u << dst_slots) - 1;
+        std::uint32_t live = 0;
+        std::uint32_t num_pending = 0;
+        std::uint32_t max_live = 0;    // statistics, for the tests
+        std::uint32_t sections = 0;
+        pending_store pending[max_pending] = {};
+    };
+
+    // constant-initialized: tt-llk builds with -ftt-no-dyninit
+    inline constinit dst_slot_allocator allocator{};
+
+    // returns the slot, and whether a section has to be opened
+    inline std::uint32_t take_slot(bool& opens) noexcept
+    {
+        opens = allocator.live == 0 && allocator.num_pending == 0;
+        if (allocator.free_mask == 0)
+        {
+            // out of slots: a spill to L1 would be needed (not implemented)
+            __builtin_trap();
+        }
+        std::uint32_t const s =
+            static_cast<std::uint32_t>(__builtin_ctz(allocator.free_mask));
+        allocator.free_mask &= ~(1u << s);
+        if (++allocator.live > allocator.max_live)
+            allocator.max_live = allocator.live;
+        return s;
+    }
+
+    // returns whether the section has to be closed
+    inline bool give_slot(std::uint32_t s) noexcept
+    {
+        bool const has_store = std::any_of(allocator.pending,
+            allocator.pending + allocator.num_pending,
+            [s](pending_store const& p) { return p.slot == s; });
+        if (!has_store)
+            allocator.free_mask |= 1u << s;
+        return --allocator.live == 0;
+    }
+
+    inline void add_store(std::uint32_t s, void* p) noexcept
+    {
+        // a second store of the same slot in a section replaces nothing: both
+        // are done
+        if (allocator.num_pending == max_pending)
+            __builtin_trap();
+        allocator.pending[allocator.num_pending++] = pending_store{s, p};
+    }
+
+    inline void close_section() noexcept
+    {
+        allocator.free_mask = (1u << dst_slots) - 1;
+        allocator.num_pending = 0;
+        ++allocator.sections;
+    }
+}    // namespace tensix::experimental::detail

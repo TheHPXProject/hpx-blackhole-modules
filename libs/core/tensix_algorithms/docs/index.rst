@@ -149,6 +149,105 @@ The halo also has room before the first and after the last element of the vector
 The application writes these elements with ``set_outer_halo(u, &before,
 &after)``. A function object then needs no checks for the ends.
 
+Datapar loops
+=============
+
+The headers in ``hpx/tensix_algorithms/datapar`` are the loops of the
+algorithms for the Tensix cores themselves: plain C++ on the tile pack of the
+module :ref:`tensix_execution <modules_tensix_execution>`, compiled into a
+Tensix program, with no header of |hpx|_. |hpx|_'s algorithm stays on the CPU
+and hands each core its chunk; the loop runs the function object over the
+chunk as packs, as |hpx|_'s own datapar loops do on the CPU:
+
+.. code-block:: c++
+
+    #include <hpx/tensix_algorithms/datapar/for_each.hpp>
+
+    namespace dp = tensix::experimental::datapar;
+
+    // single elements until first is aligned for a tile, whole tiles, then
+    // single elements for the rest; each pack is stored back
+    dp::for_each_n(first, count, [](auto& v) { v = v * 3.0f - 2.0f; });
+
+``transform_n`` and ``transform`` (``datapar/transform.hpp``) do the same for
+``hpx::transform`` with one and with two inputs: ``f`` gets the packs of the
+inputs and returns the pack that is stored. Whole tiles are taken only where
+all ranges are aligned for a tile at the same element, as the unpacker and the
+packer take only aligned tiles; elsewhere every element is done alone. They
+return the ends of the ranges (``in_out_result``, ``in_in_out_result``).
+
+A loop step has four tiles of the register file for its packs, and every pack,
+copies and temporaries included, takes one until it is destroyed (an operator
+with a temporary operand reuses its tile). Function objects should therefore take
+their packs by ``const`` reference:
+
+.. code-block:: c++
+
+    // the two inputs and two temporaries: all four tiles
+    dp::transform_n(first1, count, first2, dest,
+        [](auto const& a, auto const& b) { return a * 2.0f + b * 3.0f; });
+
+``reduce_n`` and ``reduce`` (``datapar/reduce.hpp``) combine the elements and an
+initial value: the tiles element by element into one tile, which is reduced to a
+single value at the end. That runs on the vector unit of the core for
+``std::plus`` (the default), ``std::multiplies``, and ``minimum`` and
+``maximum`` of ``tensix::experimental``, and lane by lane, therefore slowly, for
+any other operation. As for ``hpx::reduce``, the order of the operations isn't
+specified:
+
+.. code-block:: c++
+
+    float const sum = dp::reduce_n(first, count, 0.0f);
+    float const largest = dp::reduce_n(
+        first, count, first[0], tensix::experimental::maximum());
+
+``transform_reduce_n`` and ``transform_reduce``
+(``datapar/transform_reduce.hpp``) do the same with the results of a function
+object, for one and for two inputs. With two inputs and no operations it is the
+sum of the products. The accumulator takes one tile, so with two inputs one is
+left for the result of the function object:
+
+.. code-block:: c++
+
+    float const dot = dp::transform_reduce_n(first1, count, first2, 0.0f);
+
+    float const squares = dp::transform_reduce_n(
+        first1, count, first2, 0.0f, std::plus<>(),
+        [](auto const& a, auto const& b) {
+            auto d = a - b;
+            d *= d;
+            return d;
+        });
+
+``fill_n`` and ``fill`` (``datapar/fill.hpp``) make one tile of the value and
+store it as often as a section of the register file can hold stores
+(``max_stores_per_section``, 8). ``copy_n`` and ``copy``
+(``datapar/copy.hpp``) are ``transform`` without a calculation, so they need both
+ranges aligned for a tile at the same element as well.
+
+``count_if_n``, ``count_if`` and ``count`` (``datapar/count.hpp``),
+``find_if_n``, ``find_if`` and ``find`` (``datapar/find.hpp``), and
+``mismatch_n``, ``mismatch``, ``equal_n`` and ``equal``
+(``datapar/mismatch.hpp``) take function objects that return a mask, a tile of
+ones and zeros. The searches stop at the first tile that has the element: for
+every tile the vector unit reduces the mask, and the math processor sends the
+result to the other two, which makes these loops slower per tile than the
+others. ``count_if`` only adds up the masks:
+
+.. code-block:: c++
+
+    std::size_t const n = dp::count_if_n(
+        first, count, [](auto const& v) { return v > 0.5f; });
+    float const* const p = dp::find(first, last, 0.0f);
+
+``min_element_n``, ``max_element_n`` and ``minmax_element_n``, and the forms with
+an end (``datapar/minmax.hpp``), find the value with ``reduce`` first and then its
+position with ``find``. The values must not be NaN.
+
+The unit tests ``datapar_*`` check the loops against |hpx|_'s algorithms with the
+CPU model of the tile pack. The global header of the module leaves these headers
+out.
+
 Example
 =======
 
