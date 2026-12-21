@@ -172,7 +172,15 @@ card and hands over a command queue as a file:
 
 ``queue.handover()`` tells the host where the queue was left. The example
 ``tensix_replay`` does this from the command line. The replay uses the 2 MB windows
-160 to 191 of the CPU. It hasn't run on a card yet.
+160 to 191 of the CPU.
+
+.. warning::
+
+   On a card whose CPUs run Linux, tt-metal on the host must keep off the memory of
+   Linux, the DRAM channels 5, 6 and 7. Otherwise it overwrites it as soon as it opens
+   the card. TheHPXProject's tt-metal does with
+   ``TT_METAL_RESERVED_DRAM_CHANNELS=4,5,6,7`` (it needs a number of channels that is
+   a power of two).
 
 See the :ref:`API reference <modules_async_tensix_api>` of this module for more
 details.
