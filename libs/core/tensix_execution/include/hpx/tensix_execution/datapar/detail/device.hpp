@@ -62,6 +62,7 @@
 #include "ckernel_sfpu_rdiv.h"
 #include "ckernel_sfpu_reduce.h"
 #include "ckernel_sfpu_sqrt.h"
+#include "ckernel_sfpu_tiled_prod.h"
 #include "ckernel_sfpu_unary_comp.h"
 #include "ckernel_sfpu_unary_max_min.h"
 #include "ckernel_sfpu_where.h"
@@ -320,6 +321,15 @@ namespace tensix::experimental::backend {
         SFPU_UNARY_CALL(dst_sync, fp32, calculate_reduce,
             (Pool, ckernel::ReduceDim::REDUCE_ROW, DataFormat::Float32, fp32),
             s, ckernel::VectorMode::RC_custom, 1, 1);
+    }
+
+    // tiled_prod_tile: multiplies the 32 vectors of the tile in place, the
+    // last one has the products of its lanes
+    inline void multiply_vectors(std::uint32_t s) noexcept
+    {
+        TENSIX_SIMD_UNARY_INIT(tiled_prod);
+        SFPU_UNARY_CALL(dst_sync, fp32, calculate_tiled_prod, (approximate), s,
+            ckernel::VectorMode::RC_custom);
     }
 #endif
 
@@ -629,6 +639,29 @@ namespace tensix::experimental::backend {
         float const r = lane_get(copy, 0);
         release(copy);
         return r;
+    }
+
+    __attribute__((noinline)) inline float reduce_product(
+        std::uint32_t s) noexcept
+    {
+        std::uint32_t const copy = acquire();
+        std::uint32_t r = 0;
+#if defined(LLK_TRISC_MATH)
+        copy_tile(copy, s);
+        multiply_vectors(copy);
+
+        // the last vector: the odd columns of the last four rows of the tile
+        float const volatile* const row = dst_address(copy) + 1024 - 4 * 16;
+        float product = 1.0f;
+        for (std::size_t i = 1; i < 4 * 16; i += 2)
+            product *= row[i];
+        r = std::bit_cast<std::uint32_t>(product);
+#else
+        static_cast<void>(s);
+#endif
+        float const result = std::bit_cast<float>(broadcast_from_math(r));
+        release(copy);
+        return result;
     }
 #undef TENSIX_SIMD_REDUCE_TILE
 #undef TENSIX_SIMD_COPY_TILE

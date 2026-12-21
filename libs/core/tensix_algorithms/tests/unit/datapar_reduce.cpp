@@ -23,7 +23,8 @@
 #include <functional>
 #include <vector>
 
-namespace dp = tensix::experimental::datapar;
+namespace te = tensix::experimental;
+namespace dp = te::datapar;
 
 // a pointer into storage that is aligned for a tile, plus offset elements
 float* aligned_at(std::vector<float>& storage, std::size_t offset)
@@ -60,6 +61,57 @@ void test_reduce_n(std::size_t n, std::size_t offset)
     HPX_TEST_EQ(dp::reduce_n(first, n, 0.5f, add), expected);
 }
 
+// op against the same operation on values
+template <typename Op, typename ValueOp>
+void test_operation(
+    float const* first, std::size_t n, float init, Op op, ValueOp value_op)
+{
+    HPX_TEST_EQ(dp::reduce_n(first, n, init, op),
+        hpx::reduce(hpx::execution::seq, first, first + n, init, value_op));
+}
+
+void test_operations(std::size_t n, std::size_t offset)
+{
+    std::vector<float> storage(n + 8);
+    float* const first = aligned_at(storage, offset);
+    fill(first, n);
+
+    test_operation(first, n, 0.5f, std::plus<float>(), std::plus<float>());
+
+    // init first the result, then not
+    auto const smaller = [](float a, float b) { return b < a ? b : a; };
+    auto const larger = [](float a, float b) { return a < b ? b : a; };
+    for (float const init : {-100.0f, 100.0f})
+    {
+        test_operation(first, n, init, te::minimum(), smaller);
+        test_operation(first, n, init, te::maximum(), larger);
+    }
+
+    // the largest and the smallest value at one place each
+    for (std::size_t const at : {std::size_t(0), n / 2, n - 1})
+    {
+        if (n == 0)
+            break;
+        float const old = first[at];
+        first[at] = -75.0f;
+        test_operation(first, n, 100.0f, te::minimum(), smaller);
+        first[at] = 75.0f;
+        test_operation(first, n, -100.0f, te::maximum(), larger);
+        first[at] = old;
+    }
+
+    // powers of two: exact in every order, and few enough not to overflow
+    std::size_t i = 0;
+    hpx::generate(hpx::execution::seq, first, first + n, [&i] {
+        ++i;
+        float const sign = i % 7 == 3 ? -1.0f : 1.0f;
+        return i % 997 == 0 ? (i % 2 == 0 ? 2.0f : 0.5f) : sign;
+    });
+    test_operation(first, n, 3.0f, std::multiplies<>(), std::multiplies<>());
+    test_operation(
+        first, n, 3.0f, std::multiplies<float>(), std::multiplies<>());
+}
+
 void test_reduce()
 {
     std::vector<float> storage(5000 + 8);
@@ -78,6 +130,7 @@ int hpx_main()
         for (std::size_t const offset : {0, 1, 2, 3, 4})
         {
             test_reduce_n(n, offset);
+            test_operations(n, offset);
         }
     }
     test_reduce();

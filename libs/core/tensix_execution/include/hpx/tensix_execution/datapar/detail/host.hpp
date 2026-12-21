@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <numeric>
 
 namespace tensix::experimental::backend {
 
@@ -179,6 +181,12 @@ namespace tensix::experimental::backend {
         for (float v : dst[s])
             r += v;
         return r;
+    }
+    inline float reduce_product(std::uint32_t s) noexcept
+    {
+        ++counters.lane_reads;
+        return std::accumulate(
+            dst[s], dst[s] + 1024, 1.0f, std::multiplies<>());
     }
     inline float reduce_min(std::uint32_t s) noexcept
     {

@@ -30,7 +30,9 @@
 namespace tensix::experimental::datapar {
 
     /// Combines init and every element of [first, first + count) with op,
-    /// which takes two values and two tiles alike (std::plus<> by default).
+    /// which takes two values and two tiles alike (std::plus<> by default). The
+    /// SFPU reduces the last tile for std::plus, std::multiplies, minimum and
+    /// maximum (tensix::experimental); any other op is called for every lane.
     /// The accumulator tile, the tile of a step and op's result take three of
     /// the four tiles of Dst; op should take its arguments by const reference.
     template <typename T, typename Op = std::plus<>>
@@ -46,13 +48,14 @@ namespace tensix::experimental::datapar {
 
         if (count >= size)
         {
+            auto const pack_op = pack_operation<T>(op);
             tile acc(first, vector_aligned_tag{});
             first += size;
             count -= size;
 
             for (/**/; count >= size; count -= size)
             {
-                acc = op(acc, tile(first, vector_aligned_tag{}));
+                acc = pack_op(acc, tile(first, vector_aligned_tag{}));
                 first += size;
             }
 

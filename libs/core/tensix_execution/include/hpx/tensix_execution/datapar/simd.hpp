@@ -1001,16 +1001,69 @@ namespace tensix::experimental {
     }
 
     ///////////////////////////////////////////////////////////////////////////
+    // The smaller and the larger of two values or, lane by lane, of two packs,
+    // for reduce (HPX's datapar_minimum and datapar_maximum).
+    struct minimum
+    {
+        template <typename T>
+        constexpr T operator()(T const& a, T const& b) const noexcept
+        {
+            if constexpr (std::is_arithmetic_v<T>)
+                return b < a ? b : a;
+            else
+                return (min) (a, b);
+        }
+    };
+
+    struct maximum
+    {
+        template <typename T>
+        constexpr T operator()(T const& a, T const& b) const noexcept
+        {
+            if constexpr (std::is_arithmetic_v<T>)
+                return a < b ? b : a;
+            else
+                return (max) (a, b);
+        }
+    };
+
+    // The function to call with packs of T in place of op: std::plus<T> and
+    // std::multiplies<T> take only values.
+    template <typename T, typename Op>
+    constexpr auto pack_operation(Op const& op)
+    {
+        if constexpr (std::is_same_v<Op, std::plus<T>>)
+            return std::plus<>{};
+        else if constexpr (std::is_same_v<Op, std::multiplies<T>>)
+            return std::multiplies<>{};
+        else
+            return op;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////
     // reductions of values: EXPENSIVE, see popcount
     template <typename T, typename Op = std::plus<>>
     TENSIX_SIMD_INLINE T reduce(
         simd<T, simd_abi::tile> const& x, Op op = {}) noexcept
     {
+        // the operations that have a kernel: the SFPU reduces a copy of the tile
         if constexpr (std::is_same_v<Op, std::plus<>> ||
             std::is_same_v<Op, std::plus<T>>)
         {
-            // the SFPU reduces a copy of the tile to one value
             return backend::reduce_sum(x.native());
+        }
+        else if constexpr (std::is_same_v<Op, std::multiplies<>> ||
+            std::is_same_v<Op, std::multiplies<T>>)
+        {
+            return backend::reduce_product(x.native());
+        }
+        else if constexpr (std::is_same_v<Op, minimum>)
+        {
+            return backend::reduce_min(x.native());
+        }
+        else if constexpr (std::is_same_v<Op, maximum>)
+        {
+            return backend::reduce_max(x.native());
         }
         else
         {
