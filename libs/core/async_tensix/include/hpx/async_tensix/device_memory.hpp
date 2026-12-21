@@ -81,9 +81,10 @@ namespace hpx::tensix::experimental {
     /// \brief A Tensix core of the Blackhole card this Linux runs on.
     ///
     /// For programs on the RISC-V CPUs (L2CPUs) of the card, not on its host.
-    /// Needs access to /dev/mem, as it reaches the Tensix core with two of the
-    /// 2 MB windows of the L2CPU. Windows 216 to 223 can be used; nothing else
-    /// on this node may use the same ones.
+    /// Needs access to /dev/mem, as it reaches the Tensix core through 2 MB
+    /// windows of the L2CPU: 16, which all cores share for their registers,
+    /// and one of 17 to 136 for the memory of each core. Nothing else on this
+    /// node may use them.
     ///
     /// Only one card_memory of this node can use a Tensix core at a time,
     /// also across processes: the constructor throws hpx::error::lock_error if
@@ -100,15 +101,12 @@ namespace hpx::tensix::experimental {
     public:
         /// \param x, y     the position of the core, in translated coordinates:
         ///                 1 to 7 or 10 to 14, and 2 to 11
-        /// \param window   uses this window and the next one
         /// \param program  the file with the program, a plain memory image
-        card_memory(unsigned x, unsigned y, unsigned window,
-            std::string const& program);
+        card_memory(unsigned x, unsigned y, std::string const& program);
 
         /// The same with the program itself, for instance one that came with
         /// a component from another locality
-        card_memory(unsigned x, unsigned y, unsigned window,
-            std::vector<std::uint32_t> program);
+        card_memory(unsigned x, unsigned y, std::vector<std::uint32_t> program);
         ~card_memory() override;
 
         void write(std::uint32_t address, std::uint32_t const* from,

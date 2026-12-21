@@ -5,9 +5,8 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 // Which process of a node uses a Tensix core. card_memory takes this lock
-// before it touches the core. Its windows have locks of their own, but a
-// window lock doesn't say which core the window reaches: two processes with
-// different windows could otherwise use the same core.
+// before it touches the core. The core's window to its memory is always the
+// same one, so this is also the lock of the window (see l1_window).
 
 #pragma once
 
