@@ -45,7 +45,8 @@ HPX needs the option ``HPX_WITH_EXTERNAL_MODULES`` and the function
 
 Programs for the Tensix cores need Tenstorrent's compiler `sfpi
 <https://github.com/tenstorrent/sfpi>`_. Set ``SFPI_ROOT`` if it isn't in
-``/opt/tenstorrent/sfpi``.
+``/opt/tenstorrent/sfpi``. The CI uses version 8.6.0, the one of tt-metal
+v0.85.0-rc1.
 
 Testing without a card
 ======================

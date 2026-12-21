@@ -27,9 +27,11 @@ concurrency:
 
 jobs:
   kernels:
-    # for the simulator; the harness brings the compiler it is made for
+    # Has the simulator and the compiler that the harness is made for. If one of
+    # them changes: the version is in tt_metal/sfpi-version of the tt-metal that
+    # run_kernels.sh uses.
     runs-on: ubuntu-latest
-    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.4.0-ttsim-1.19.0
+    container: ghcr.io/thehpxproject/hpx-tensix-build-env:sfpi-8.6.0-ttsim-1.19.0-llk-a75cf7f5
     timeout-minutes: 45
 
     strategy:
@@ -41,14 +43,15 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7
-    - name: Install Python and wget
+    - name: Install Python
       shell: bash
       run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3-venv wget
+          apt-get install -y --no-install-recommends python3-venv
     - name: Run the kernels
       shell: bash
       run: |
+          LLK_SFPI_ROOT="$SFPI_ROOT" \
           libs/core/tensix_algorithms/tests/kernels/run_kernels.sh \
               "$RUNNER_TEMP/tt-llk" \
               -n 4 --dist=worksteal -q --durations=10 \
