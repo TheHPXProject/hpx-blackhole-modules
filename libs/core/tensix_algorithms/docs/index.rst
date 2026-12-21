@@ -186,9 +186,19 @@ objects should therefore take their packs by ``const`` reference:
     dp::transform_n(first1, count, first2, dest,
         [](auto const& a, auto const& b) { return (a + b) * 0.5f; });
 
-So far there are ``for_each`` and ``transform``. The unit tests
-``datapar_for_each`` and ``datapar_transform`` check them against
-``hpx::for_each`` and ``hpx::transform`` with the CPU model of the tile pack.
+``reduce_n`` and ``reduce`` (``datapar/reduce.hpp``) combine the elements and an
+initial value: the tiles element by element into one tile, which is reduced to a
+single value at the end, on the vector unit of the core for ``std::plus<>`` (the
+default), lane by lane and therefore slowly for any other operation. As for
+``hpx::reduce``, the order of the operations isn't specified:
+
+.. code-block:: c++
+
+    float const sum = dp::reduce_n(first, count, 0.0f);
+
+So far there are ``for_each``, ``transform`` and ``reduce``. The unit tests
+``datapar_for_each``, ``datapar_transform`` and ``datapar_reduce`` check them
+against |hpx|_'s algorithms with the CPU model of the tile pack.
 The global header of the module leaves these headers out.
 
 Example
