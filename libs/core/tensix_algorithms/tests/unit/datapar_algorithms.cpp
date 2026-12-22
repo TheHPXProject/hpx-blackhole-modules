@@ -4,13 +4,13 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// HPX's vectorized algorithms with tensix_executor: hpx::count, hpx::count_if,
-// hpx::for_each, hpx::transform and hpx::transform_reduce (one and two inputs
-// each) and hpx::reduce with par_simd run each chunk as a datapar loop on the
-// core that has its elements, against the standard algorithms on the CPU.
-// std::plus<T> and HPX's own operations become those of the loops (see
-// device_operation). The values are small whole numbers, so every result is
-// exact.
+// HPX's vectorized algorithms with tensix_executor: hpx::copy, hpx::count,
+// hpx::count_if, hpx::fill, hpx::for_each, hpx::transform and
+// hpx::transform_reduce (one and two inputs each) and hpx::reduce with
+// par_simd run each chunk as a datapar loop on the core that has its elements,
+// against the standard algorithms on the CPU. std::plus<T> and HPX's own
+// operations become those of the loops (see device_operation). The values are
+// small whole numbers, so every result is exact.
 //
 //   without options    threads stand in for the cores and run the kernels with
 //                      the host model of the tile pack
@@ -62,17 +62,8 @@ std::unique_ptr<ht::tensix_core> make_core(
     std::string const on = vm["on"].as<std::string>();
     if (on == "thread")
     {
-        using handler = ht::call_program<app::datapar::count_chunk<float>,
-            app::datapar::count_if_chunk<float, app::larger_than>,
-            app::datapar::for_each_chunk<float, app::scale_in_place>,
-            app::datapar::transform_chunk<float, float, app::scale_shift>,
-            app::datapar::reduce_chunk<float, std::plus<>>,
-            app::datapar::transform_reduce_chunk<float, float, std::plus<>,
-                app::scale_shift>,
-            app::datapar::transform_reduce2_chunk<float, float, float,
-                std::plus<>, std::multiplies<>>,
-            app::datapar::transform2_chunk<float, float, float,
-                app::multiply_add>>;
+        // the kernels of the program for the Tensix cores
+        using handler = ht::list_program<app::tensix_kernels>;
         return std::make_unique<ht::tensix_core>(
             std::make_unique<ht::simulated_memory<handler>>(handler()));
     }
@@ -202,6 +193,18 @@ void test_transform(std::size_t const cores, std::mt19937& random)
         HPX_TEST_EQ(hpx::transform_reduce(
                         policy, in.begin(), in.end(), in3.begin(), init),
             dot);
+
+        // a copy on the cores, over the output
+        HPX_TEST(
+            hpx::copy(policy, in.begin(), in.end(), out.begin()) == out.end());
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, x, cores, "copy"));
+
+        // fill
+        float const value = static_cast<float>(random() % 100);
+        hpx::fill(policy, out.begin(), out.end(), value);
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, std::vector<float>(n, value), cores, "fill"));
 
         // counts
         HPX_TEST_EQ(hpx::count(policy, in.begin(), in.end(), x[n / 2]),

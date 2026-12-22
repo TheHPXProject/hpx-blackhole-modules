@@ -31,7 +31,9 @@
 #pragma once
 
 #include <hpx/async_tensix/kernel/compute.hpp>
+#include <hpx/tensix_algorithms/datapar/copy.hpp>
 #include <hpx/tensix_algorithms/datapar/count.hpp>
+#include <hpx/tensix_algorithms/datapar/fill.hpp>
 #include <hpx/tensix_algorithms/datapar/for_each.hpp>
 #include <hpx/tensix_algorithms/datapar/reduce.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
@@ -40,6 +42,21 @@
 #include <cstdint>
 
 namespace tensix::experimental::datapar {
+
+    /// A chunk of hpx::copy and hpx::copy_n: from one vector to another in
+    /// the memory of the same core
+    template <typename T>
+    struct copy_chunk
+    {
+        std::uint32_t first, count, dest;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::copy_n(tensix::core_pointer<T const>(first), count,
+                tensix::core_pointer<T>(dest));
+        }
+    };
 
     /// A chunk of hpx::count: how many of its elements are equal to value (a
     /// core holds fewer than 2^32 elements, and std::size_t has 4 bytes on the
@@ -73,6 +90,20 @@ namespace tensix::experimental::datapar {
             namespace tensix = hpx::tensix::experimental;
             return static_cast<std::uint32_t>(datapar::count_if_n(
                 tensix::core_pointer<T const>(first), count, pred));
+        }
+    };
+
+    /// A chunk of hpx::fill and hpx::fill_n
+    template <typename T>
+    struct fill_chunk
+    {
+        std::uint32_t first, count;
+        T value;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::fill_n(tensix::core_pointer<T>(first), count, value);
         }
     };
 

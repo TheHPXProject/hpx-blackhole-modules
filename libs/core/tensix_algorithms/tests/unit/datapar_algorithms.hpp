@@ -67,8 +67,8 @@ namespace app {
 
     namespace datapar = ::tensix::experimental::datapar;
 
-    HPX_TENSIX_KERNELS(datapar::count_chunk<float>,
-        datapar::count_if_chunk<float, larger_than>,
+    HPX_TENSIX_KERNELS(datapar::copy_chunk<float>, datapar::count_chunk<float>,
+        datapar::count_if_chunk<float, larger_than>, datapar::fill_chunk<float>,
         datapar::for_each_chunk<float, scale_in_place>,
         datapar::transform_chunk<float, float, scale_shift>,
         datapar::reduce_chunk<float, std::plus<>>,

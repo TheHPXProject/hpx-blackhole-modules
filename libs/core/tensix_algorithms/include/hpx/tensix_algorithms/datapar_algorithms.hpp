@@ -8,10 +8,10 @@
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
 /// tiles of the Tensix cores: with par_simd.on(exec), each chunk of
-/// hpx::count, hpx::count_if, hpx::for_each, hpx::transform, hpx::reduce or
-/// hpx::transform_reduce becomes one call of the datapar loop on the core that
-/// has its elements (see datapar/chunks.hpp for the kernels, which the
-/// application lists).
+/// hpx::copy, hpx::count, hpx::count_if, hpx::fill, hpx::for_each,
+/// hpx::transform, hpx::reduce or hpx::transform_reduce becomes one call of the
+/// datapar loop on the core that has its elements (see datapar/chunks.hpp for
+/// the kernels, which the application lists).
 ///
 /// Needs HPX with backends that executors can name, see
 /// async_tensix/datapar_backend.hpp.
@@ -266,6 +266,87 @@ namespace hpx::tensix::experimental { namespace detail {
         }
     };
 
+    // The kernel that runs one chunk of hpx::copy or hpx::copy_n between two
+    // vectors (a zip_iterator over both). It has no function: copy_tag stands
+    // in for it.
+    HPX_CXX_CORE_EXPORT struct copy_tag
+    {
+    };
+
+    HPX_CXX_CORE_EXPORT struct copy_chunk_kernel : loop_kernel<copy_tag>
+    {
+        using result_type = void;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_zip_iterator_v<Iterator>,
+                "hpx::copy with tensix_executor and par_simd needs the "
+                "iterators of hpx::compute::vector with block_allocator");
+
+            auto const& its = hpx::get<0>(chunk).get_iterator_tuple();
+            return make_copy_command(hpx::get<1>(chunk), hpx::get<2>(chunk),
+                detail::get_target_ptr(hpx::get<0>(its)),
+                detail::get_target_ptr(hpx::get<1>(its)));
+        }
+
+    private:
+        template <typename T, typename U>
+        command make_copy_command(std::size_t const count,
+            std::size_t const before, target_ptr<T> const& in,
+            target_ptr<U> const& out) const
+        {
+            static_assert(std::is_same_v<std::remove_const_t<T>, U>,
+                "hpx::copy on the tiles copies between vectors of one type");
+            if (count > (std::numeric_limits<std::uint32_t>::max)())
+                this->throw_not_all();
+
+            std::size_t const block = this->get_block(in, count, before);
+            using device = ::tensix::experimental::datapar::copy_chunk<U>;
+            return call_kernel<device>{
+                device{this->get_block_ptr(in, block, count).address(),
+                    static_cast<std::uint32_t>(count),
+                    this->get_block_ptr(out, block, count).address()}}
+                .make_command();
+        }
+    };
+
+    // The kernel that runs one chunk of hpx::fill or hpx::fill_n, which give
+    // the elements of a vector; function is HPX's chunk function, which holds
+    // the value. The algorithms' result comes from the host, so the kernel
+    // returns nothing.
+    HPX_CXX_CORE_EXPORT template <typename F>
+    struct fill_chunk_kernel : counted_chunk_kernel<F>
+    {
+        using result_type = void;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_iterator_v<Iterator>,
+                "hpx::fill with tensix_executor and par_simd needs the "
+                "iterators of hpx::compute::vector with block_allocator");
+            return make_fill_command(
+                hpx::get<1>(chunk), detail::get_target_ptr(hpx::get<0>(chunk)));
+        }
+
+    private:
+        template <typename T>
+        command make_fill_command(
+            std::size_t const count, target_ptr<T> const& p) const
+        {
+            std::size_t const block = this->next_block(p, count);
+            using device = ::tensix::experimental::datapar::fill_chunk<T>;
+            return call_kernel<device>{
+                device{this->get_block_ptr(p, block, count).address(),
+                    static_cast<std::uint32_t>(count),
+                    static_cast<T>(this->function.value_)}}
+                .make_command();
+        }
+    };
+
     // whether hpx::count gives the predicate: HPX's compare_to
     template <typename Op>
     struct is_compare_to : std::false_type
@@ -421,6 +502,36 @@ namespace hpx::tensix::experimental { namespace detail {
             return reduce_chunk_kernel<T, device_operation_t<Reduce, T>>{
                 {{detail::device_operation<Reduce, T>(loop.f_.f.r_), &targets,
                     nullptr}}};
+        }
+    };
+
+    // the chunks of hpx::copy and hpx::copy_n
+    template <typename Result, typename Policy>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+        hpx::threads::detail::function_with_size<
+            hpx::parallel::detail::copy_iteration<Policy>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const&, std::vector<target> const& targets)
+        {
+            return copy_chunk_kernel{{copy_tag{}, &targets, nullptr}};
+        }
+    };
+
+    // the chunks of hpx::fill and hpx::fill_n
+    template <typename Result, typename Policy, typename T>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+        hpx::threads::detail::function_with_size<
+            hpx::parallel::detail::fill_n_iteration<Policy, T>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            using function = std::decay_t<decltype(loop.f_.f)>;
+            return fill_chunk_kernel<function>{
+                {{loop.f_.f, &targets, nullptr}}};
         }
     };
 
