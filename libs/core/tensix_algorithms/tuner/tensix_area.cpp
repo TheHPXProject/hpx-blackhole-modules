@@ -197,6 +197,11 @@ namespace hpx_tune {
                 "the median is used")
             ("tensix-calls", po::value<std::size_t>()->default_value(100),
                 "how many calls each run times")
+            ("tensix-policy", po::value<std::string>()->default_value(
+                "par_simd"),
+                "the policy of the timed loop, par_simd or par: the cost of "
+                "a core is that of starting it, so both should give about "
+                "the same")
             ("tensix-program", po::value<std::string>(),
                 "the program tensix_launch_costs (default: next to hpx_tune)");
         // clang-format on
@@ -229,6 +234,8 @@ namespace hpx_tune {
             "--runs={}", vm["tensix-runs"].as<std::size_t>()));
         args.push_back(hpx::util::format(
             "--calls={}", vm["tensix-calls"].as<std::size_t>()));
+        std::string const policy = vm["tensix-policy"].as<std::string>();
+        args.push_back("--policy=" + policy);
 
         std::vector<launch_time> times;
         for (std::string const& l : run(context, args).lines)
@@ -298,7 +305,7 @@ namespace hpx_tune {
         }
 
         hpx::util::format_to(std::cout,
-            "tensix: on {}, {} us and {} us per core{}\n", on,
+            "tensix: on {} with {}, {} us and {} us per core{}\n", on, policy,
             number(l.intercept / 1e3), number(l.slope / 1e3),
             written ? "" : " (not written)");
         if (context.verbose)
@@ -308,6 +315,7 @@ namespace hpx_tune {
         }
 
         std::string json = tuning::json_object({{"on", tuning::json_string(on)},
+            {"policy", tuning::json_string(policy)},
             {"loops", tuning::json_array(items)},
             {"intercept_ns", tuning::json_number(l.intercept)},
             {"core_cost_ns", tuning::json_number(l.slope)},

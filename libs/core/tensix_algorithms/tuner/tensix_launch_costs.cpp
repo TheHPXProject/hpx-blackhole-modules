@@ -5,7 +5,8 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 // What a loop on the Tensix cores costs, for the tensix area of hpx_tune
-// (tensix_area.cpp), which starts this program: hpx::copy with par_simd on
+// (tensix_area.cpp), which starts this program: hpx::copy with par_simd (or
+// par, --policy) on
 // tensix_executor, one tile (1024 floats) per core, so that the work of a
 // core is the same for every number of cores and the time grows by what one
 // more core costs. For each number of cores (--cores) it prints the time of
@@ -89,13 +90,13 @@ namespace {
             vm, i, program);
     }
 
-    // the time of one call on n cores: the median of the runs, the smallest
-    // and the largest, in nanoseconds
-    void measure(ht::tensix_executor const& exec, std::size_t const n,
-        std::size_t const runs, std::size_t const calls)
+    // the time of one call on n cores with the given policy: the median of
+    // the runs, the smallest and the largest, in nanoseconds
+    template <typename Policy>
+    void measure(Policy const& base, ht::tensix_executor const& exec,
+        std::size_t const n, std::size_t const runs, std::size_t const calls)
     {
-        auto const policy =
-            hpx::execution::par_simd.on(exec).with(ex::num_cores(n));
+        auto const policy = base.on(exec).with(ex::num_cores(n));
         using vector = hpx::compute::vector<float, ht::block_allocator<float>>;
         vector const from(n * tile, ht::block_allocator<float>(policy));
         vector to(n * tile, ht::block_allocator<float>(policy));
@@ -131,6 +132,10 @@ int hpx_main(hpx::program_options::variables_map& vm)
     std::size_t const calls = vm["calls"].as<std::size_t>();
     if (runs == 0 || calls == 0)
         throw std::invalid_argument("--runs and --calls: at least 1");
+    std::string const policy = vm["policy"].as<std::string>();
+    if (policy != "par_simd" && policy != "par")
+        throw std::invalid_argument("--policy: par_simd or par");
+    bool const par = policy == "par";
 
     {
         // also for --verify: the executor's costs depend on its number of
@@ -145,8 +150,10 @@ int hpx_main(hpx::program_options::variables_map& vm)
         std::for_each(counts.begin(), counts.end(), [&](std::size_t const n) {
             if (vm.count("verify"))
                 print_costs(exec, n);
+            else if (par)
+                measure(hpx::execution::par, exec, n, runs, calls);
             else
-                measure(exec, n, runs, calls);
+                measure(hpx::execution::par_simd, exec, n, runs, calls);
         });
     }
     return hpx::local::finalize();
@@ -167,6 +174,8 @@ int main(int argc, char* argv[])
          "how many times the calls of each number of cores are timed")
         ("calls", value<std::size_t>()->default_value(100),
          "how many calls each run times")
+        ("policy", value<std::string>()->default_value("par_simd"),
+         "the execution policy of the loop: par_simd or par")
         ("verify", "print the costs that tensix_executor has, instead");
     // clang-format on
 
