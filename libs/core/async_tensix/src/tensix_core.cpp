@@ -38,11 +38,28 @@ namespace hpx::tensix::experimental {
             using polling_status =
                 hpx::threads::policies::detail::polling_status;
 
+            // held by add and remove, and while targets are made of cores
             hpx::spinlock mtx;
             std::vector<tensix_core*> cores;
 
             // the commands that haven't ended, of all cores
             std::atomic<std::size_t> open{0};
+
+            // Several workers poll at the same time, each a few cores, so
+            // that the reads from the cores (0.39 us each on the card)
+            // overlap. The workers that poll, and whether cores is being
+            // changed: then none starts, and the change waits until those
+            // that poll have finished.
+            std::atomic<std::size_t> pollers{0};
+            std::atomic<bool> changing{false};
+
+            // where the next worker starts
+            std::atomic<std::size_t> next{0};
+
+            // How many cores a worker polls at a time: a worker that runs
+            // tasks polls between two of them, and shouldn't spend much
+            // longer on it than on reading a few cores.
+            static constexpr std::size_t cores_per_poll = 8;
 
             static core_registry& get()
             {
@@ -57,16 +74,8 @@ namespace hpx::tensix::experimental {
                     return polling_status::idle;
 
                 std::vector<tensix_core::finished> done;
-                {
-                    // one worker is enough
-                    std::unique_lock<hpx::spinlock> l(
-                        self.mtx, std::try_to_lock);
-                    if (!l.owns_lock())
-                        return polling_status::idle;
-
-                    for (tensix_core* core : self.cores)
-                        core->poll(done);
-                }
+                if (!self.poll_some(done))
+                    return polling_status::idle;
 
                 // without a lock, this may run continuations
                 for (auto& d : done)
@@ -80,6 +89,32 @@ namespace hpx::tensix::experimental {
                     polling_status::busy;
             }
 
+            // Poll up to cores_per_poll cores, from where the last worker
+            // stopped; a core that another worker polls is skipped (see
+            // tensix_core::poll). False if cores is being changed.
+            bool poll_some(std::vector<tensix_core::finished>& done)
+            {
+                pollers.fetch_add(1, std::memory_order_seq_cst);
+                if (changing.load(std::memory_order_seq_cst))
+                {
+                    pollers.fetch_sub(1, std::memory_order_seq_cst);
+                    return false;
+                }
+
+                std::size_t const size = cores.size();
+                if (size != 0)
+                {
+                    std::size_t const count = (std::min) (size, cores_per_poll);
+                    std::size_t const first =
+                        next.fetch_add(count, std::memory_order_relaxed);
+                    for (std::size_t i = 0; i != count; ++i)
+                        cores[(first + i) % size]->poll(done);
+                }
+
+                pollers.fetch_sub(1, std::memory_order_seq_cst);
+                return true;
+            }
+
             static std::size_t work_count(void*)
             {
                 return get().open.load(std::memory_order_relaxed);
@@ -88,6 +123,22 @@ namespace hpx::tensix::experimental {
             static auto* scheduler()
             {
                 return hpx::resource::get_thread_pool(0).get_scheduler();
+            }
+
+            // Change cores, once no worker polls. Called with mtx held.
+            template <typename F>
+            void change(F&& f)
+            {
+                // spins without suspending the thread, which holds mtx: a
+                // worker polls only a few cores
+                changing.store(true, std::memory_order_seq_cst);
+                hpx::util::yield_while<false>(
+                    [&] {
+                        return pollers.load(std::memory_order_seq_cst) != 0;
+                    },
+                    "tensix core_registry::change");
+                f();
+                changing.store(false, std::memory_order_seq_cst);
             }
 
             void add(tensix_core* core);
@@ -104,13 +155,15 @@ namespace hpx::tensix::experimental {
             std::unique_lock<hpx::spinlock> l(mtx);
             if (cores.empty())
                 scheduler()->add_polling_function(&polling_function);
-            cores.push_back(core);
+            change([&] { cores.push_back(core); });
         }
 
         void core_registry::remove(tensix_core* core)
         {
             std::unique_lock<hpx::spinlock> l(mtx);
-            cores.erase(std::find(cores.begin(), cores.end(), core));
+            change([&] {
+                cores.erase(std::find(cores.begin(), cores.end(), core));
+            });
             if (cores.empty())
                 scheduler()->remove_polling_function(&polling_function);
         }
