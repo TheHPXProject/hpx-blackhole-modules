@@ -36,6 +36,7 @@
 #include <hpx/tensix_algorithms/datapar/fill.hpp>
 #include <hpx/tensix_algorithms/datapar/for_each.hpp>
 #include <hpx/tensix_algorithms/datapar/reduce.hpp>
+#include <hpx/tensix_algorithms/datapar/replace.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
 #include <hpx/tensix_algorithms/datapar/transform_reduce.hpp>
 
@@ -177,6 +178,74 @@ namespace tensix::experimental::datapar {
             T2 const* const p2 = tensix::core_pointer<T2 const>(first2);
             return datapar::transform_reduce_n(
                 p1 + 1, count - 1, p2 + 1, T(convert(*p1, *p2)), op, convert);
+        }
+    };
+
+    /// A chunk of hpx::replace: the elements equal to old_value become
+    /// new_value
+    template <typename T>
+    struct replace_chunk
+    {
+        std::uint32_t first, count;
+        T old_value, new_value;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::replace_n(
+                tensix::core_pointer<T>(first), count, old_value, new_value);
+        }
+    };
+
+    /// A chunk of hpx::replace_if: the elements for which pred is true become
+    /// new_value. pred takes elements and tiles alike and returns a mask for
+    /// tiles (see replace.hpp).
+    template <typename T, typename Pred>
+    struct replace_if_chunk
+    {
+        std::uint32_t first, count;
+        T new_value;
+        Pred pred;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::replace_if_n(
+                tensix::core_pointer<T>(first), count, pred, new_value);
+        }
+    };
+
+    /// A chunk of hpx::replace_copy: a copy to dest, with new_value for the
+    /// elements equal to old_value
+    template <typename T, typename U>
+    struct replace_copy_chunk
+    {
+        std::uint32_t first, count, dest;
+        T old_value;
+        U new_value;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::replace_copy_n(tensix::core_pointer<T const>(first), count,
+                tensix::core_pointer<U>(dest), old_value, new_value);
+        }
+    };
+
+    /// A chunk of hpx::replace_copy_if: a copy to dest, with new_value for the
+    /// elements for which pred is true
+    template <typename T, typename U, typename Pred>
+    struct replace_copy_if_chunk
+    {
+        std::uint32_t first, count, dest;
+        U new_value;
+        Pred pred;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::replace_copy_if_n(tensix::core_pointer<T const>(first),
+                count, tensix::core_pointer<U>(dest), pred, new_value);
         }
     };
 

@@ -17,7 +17,7 @@
 // number of the first check that failed, and every case of the harness fails.
 // TEST_CONTROL 1 makes the last check wrong, the negative control.
 // TEST_OPERATION (1 to 14) selects the checks: all of them don't fit into the
-// 16 KB for code of a processor.
+// 32 KB for code of a processor.
 
 #include <cstddef>
 #include <cstdint>

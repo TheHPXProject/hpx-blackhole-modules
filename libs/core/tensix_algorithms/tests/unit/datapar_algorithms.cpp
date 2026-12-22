@@ -5,7 +5,8 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 // HPX's vectorized algorithms with tensix_executor: hpx::copy, hpx::count,
-// hpx::count_if, hpx::fill, hpx::for_each, hpx::transform and
+// hpx::count_if, hpx::fill, hpx::for_each, hpx::replace, hpx::replace_if,
+// hpx::replace_copy, hpx::replace_copy_if, hpx::transform and
 // hpx::transform_reduce (one and two inputs each) and hpx::reduce, with
 // par_simd and with par, run each chunk as a datapar loop on the core that has
 // its elements, against the standard algorithms on the CPU. With par, the
@@ -202,6 +203,39 @@ void test_algorithms(Policy const& base, Mark const& mark,
         app::larger_than const larger{static_cast<float>(random() % 100)};
         HPX_TEST_EQ(hpx::count_if(policy, in.begin(), in.end(), mark(larger)),
             std::count_if(x.begin(), x.end(), larger));
+
+        // replace: a value that occurs, and those larger than a bound
+        float const old_value = x[n / 2];
+        float const new_value = static_cast<float>(1000 + random() % 9);
+        std::vector<float> replaced = x;
+        std::replace(replaced.begin(), replaced.end(), old_value, new_value);
+        hpx::copy(x.begin(), x.end(), out.begin());
+        hpx::replace(policy, out.begin(), out.end(), old_value, new_value);
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, replaced, cores, "replace"));
+
+        std::replace_if(replaced.begin(), replaced.end(), larger, -new_value);
+        hpx::replace_if(
+            policy, out.begin(), out.end(), mark(larger), -new_value);
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, replaced, cores, "replace_if"));
+
+        // the copies, from the input to the output
+        std::replace_copy(
+            x.begin(), x.end(), replaced.begin(), old_value, new_value);
+        auto const copied = hpx::replace_copy(
+            policy, in.begin(), in.end(), out.begin(), old_value, new_value);
+        HPX_TEST(copied == out.end());
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, replaced, cores, "replace_copy"));
+
+        std::replace_copy_if(
+            x.begin(), x.end(), replaced.begin(), larger, new_value);
+        auto const copied_if = hpx::replace_copy_if(
+            policy, in.begin(), in.end(), out.begin(), mark(larger), new_value);
+        HPX_TEST(copied_if == out.end());
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, replaced, cores, "replace_copy_if"));
     }
 }
 

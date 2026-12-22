@@ -5,15 +5,16 @@
  *  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
  *
  * The program of a compute processor: the code in L1 at program_address
- * (--defsym), the initial values of the global data behind it. boot.h's
+ * (--defsym), the initial values of the global data behind it (the sizes of
+ * compute_program_size in protocol.hpp). boot.h's
  * do_crt0 copies them to the processor's local memory (4 KB, 512 bytes of it
  * for the stack, as in tt-llk's memory.blackhole.ld).
  */
 ENTRY(_start)
 MEMORY
 {
-    CODE  : ORIGIN = program_address, LENGTH = 16K
-    INIT  : ORIGIN = program_address + 16K, LENGTH = 4K
+    CODE  : ORIGIN = program_address, LENGTH = 32K
+    INIT  : ORIGIN = program_address + 32K, LENGTH = 4K
     LOCAL : ORIGIN = 0xffb00000, LENGTH = 3584
 }
 __stack_top = 0xffb01000;

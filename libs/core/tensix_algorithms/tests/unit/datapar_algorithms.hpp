@@ -75,5 +75,9 @@ namespace app {
         datapar::transform_reduce_chunk<float, float, std::plus<>, scale_shift>,
         datapar::transform_reduce2_chunk<float, float, float, std::plus<>,
             std::multiplies<>>,
-        datapar::transform2_chunk<float, float, float, multiply_add>);
+        datapar::transform2_chunk<float, float, float, multiply_add>,
+        datapar::replace_chunk<float>,
+        datapar::replace_if_chunk<float, larger_than>,
+        datapar::replace_copy_chunk<float, float>,
+        datapar::replace_copy_if_chunk<float, float, larger_than>);
 }    // namespace app

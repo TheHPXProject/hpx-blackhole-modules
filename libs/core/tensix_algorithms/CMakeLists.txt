@@ -26,6 +26,7 @@ set(tensix_algorithms_headers
     hpx/tensix_algorithms/datapar/minmax.hpp
     hpx/tensix_algorithms/datapar/mismatch.hpp
     hpx/tensix_algorithms/datapar/reduce.hpp
+    hpx/tensix_algorithms/datapar/replace.hpp
     hpx/tensix_algorithms/datapar/result_types.hpp
     hpx/tensix_algorithms/datapar/transform.hpp
     hpx/tensix_algorithms/datapar/transform_reduce.hpp
@@ -50,6 +51,7 @@ add_hpx_module(
     "hpx/tensix_algorithms/datapar/minmax.hpp"
     "hpx/tensix_algorithms/datapar/mismatch.hpp"
     "hpx/tensix_algorithms/datapar/reduce.hpp"
+    "hpx/tensix_algorithms/datapar/replace.hpp"
     "hpx/tensix_algorithms/datapar/result_types.hpp"
     "hpx/tensix_algorithms/datapar/transform.hpp"
     "hpx/tensix_algorithms/datapar/transform_reduce.hpp"

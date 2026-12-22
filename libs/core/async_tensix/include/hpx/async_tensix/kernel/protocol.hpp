@@ -40,10 +40,10 @@ namespace hpx::tensix::experimental {
     inline constexpr std::uint32_t l1_size = 1536 * 1024;
 
     /// The three compute processors of the core (RISCV T0 to T2) each have a
-    /// program of their own, at the end of the memory: 16 KB of code, and 4 KB
+    /// program of their own, at the end of the memory: 32 KB of code, and 4 KB
     /// for the initial values of their global data.
     inline constexpr std::uint32_t num_compute_processors = 3;
-    inline constexpr std::uint32_t compute_program_size = 20 * 1024;
+    inline constexpr std::uint32_t compute_program_size = 36 * 1024;
     inline constexpr std::uint32_t compute_program_address =
         l1_size - num_compute_processors * compute_program_size;
 

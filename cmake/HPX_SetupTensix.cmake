@@ -145,10 +145,10 @@ function(add_tensix_compute_programs output simulator flags)
   foreach(i 0 1 2)
     list(GET names ${i} processor)
     # compute_program_address and compute_program_size of protocol.hpp, and
-    # there the initial values of the global data, behind 16 KB of code
-    math(EXPR begin "0x180000 - (3 - ${i}) * 0x5000" OUTPUT_FORMAT HEXADECIMAL)
-    math(EXPR data "${begin} + 0x4000" OUTPUT_FORMAT HEXADECIMAL)
-    math(EXPR end "${begin} + 0x5000" OUTPUT_FORMAT HEXADECIMAL)
+    # there the initial values of the global data, behind 32 KB of code
+    math(EXPR begin "0x180000 - (3 - ${i}) * 0x9000" OUTPUT_FORMAT HEXADECIMAL)
+    math(EXPR data "${begin} + 0x8000" OUTPUT_FORMAT HEXADECIMAL)
+    math(EXPR end "${begin} + 0x9000" OUTPUT_FORMAT HEXADECIMAL)
     set(file ${output}_compute${i})
 
     # The flags of tt-llk's tests (test_config.py), with C++20. -O3, as the

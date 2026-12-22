@@ -138,7 +138,7 @@ namespace tensix::experimental::backend {
     }
 
     // the end of a dest section: out of line, as every destroyed pack may be
-    // the last one (keeps the code within the 16 KB a TRISC has for it)
+    // the last one (keeps the code within the 32 KB a TRISC has for it)
     __attribute__((noinline)) inline void close_section() noexcept
     {
 #if defined(LLK_TRISC_MATH)
@@ -207,7 +207,7 @@ namespace tensix::experimental::backend {
     // and those for a tile and a scalar work in place: the tile is copied
     // first if the result has a slot of its own.
     //
-    // The operations are out of line: a TRISC has 16 KB for its program, and
+    // The operations are out of line: a TRISC has 32 KB for its program, and
     // each of them runs for hundreds of cycles.
 #if defined(LLK_TRISC_MATH)
     inline constexpr bool approximate = false;
