@@ -8,7 +8,8 @@
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
 /// tiles of the Tensix cores: each chunk of hpx::copy, hpx::count,
-/// hpx::count_if, hpx::fill, hpx::for_each, hpx::transform, hpx::reduce or
+/// hpx::count_if, hpx::fill, hpx::for_each, hpx::replace, hpx::replace_if,
+/// hpx::replace_copy, hpx::replace_copy_if, hpx::transform, hpx::reduce or
 /// hpx::transform_reduce becomes one call of the datapar loop on the core that
 /// has its elements (see datapar/chunks.hpp for the kernels, which the
 /// application lists). With par_simd.on(exec) always; with par.on(exec) and
@@ -255,6 +256,171 @@ namespace hpx::tensix::experimental { namespace detail {
                 return for_each_chunk_kernel<function,
                     tiles_rule_t<Policy, decltype(loop.f_.f_)>>{
                     {f, &targets, nullptr}};
+            }
+        }
+    };
+
+    // The values of hpx::replace and hpx::replace_copy, as the function of
+    // their kernels (loop_kernel keeps it)
+    HPX_CXX_CORE_EXPORT template <typename T1, typename T2>
+    struct replace_values
+    {
+        T1 old_value;
+        T2 new_value;
+    };
+
+    HPX_CXX_CORE_EXPORT template <typename P>
+    inline constexpr bool is_replace_values_v = false;
+    HPX_CXX_CORE_EXPORT template <typename T1, typename T2>
+    inline constexpr bool is_replace_values_v<replace_values<T1, T2>> = true;
+
+    // hpx::replace and hpx::replace_copy give hpx::replace_if and
+    // hpx::replace_copy_if the predicate compare_to(old_value): their kernels
+    // get the values instead, the comparison is known
+    HPX_CXX_CORE_EXPORT template <typename Pred, typename New>
+    struct replace_function
+    {
+        using type = Pred;
+
+        static Pred const& get(Pred const& pred, New const&) noexcept
+        {
+            return pred;
+        }
+    };
+
+    HPX_CXX_CORE_EXPORT template <typename Value, typename New>
+    struct replace_function<hpx::parallel::detail::compare_to<Value>, New>
+    {
+        using type = replace_values<Value, New>;
+
+        static type get(hpx::parallel::detail::compare_to<Value> const& pred,
+            New const& new_value)
+        {
+            return type{pred.value_, new_value};
+        }
+    };
+
+    // The kernel that runs one chunk of hpx::replace (Pred is
+    // replace_values) or hpx::replace_if (Pred is the predicate, New the type
+    // of the new value), which give the elements of a vector
+    HPX_CXX_CORE_EXPORT template <typename Pred, typename New, typename Tiles>
+    struct replace_chunk_kernel : loop_kernel<Pred>
+    {
+        using result_type = void;
+        New new_value;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_iterator_v<Iterator>,
+                "hpx::replace and hpx::replace_if with tensix_executor need "
+                "the iterators of hpx::compute::vector with block_allocator");
+            return make_replace_command(hpx::get<1>(chunk), hpx::get<2>(chunk),
+                detail::get_target_ptr(hpx::get<0>(chunk)));
+        }
+
+    private:
+        template <typename T>
+        command make_replace_command(std::size_t const count,
+            std::size_t const before, target_ptr<T> const& p) const
+        {
+            if (count > (std::numeric_limits<std::uint32_t>::max)())
+                this->throw_not_all();
+
+            std::size_t const block = this->get_block(p, count, before);
+            std::uint32_t const first =
+                this->get_block_ptr(p, block, count).address();
+            if constexpr (is_replace_values_v<Pred>)
+            {
+                using device =
+                    ::tensix::experimental::datapar::replace_chunk<T>;
+                return call_kernel<device>{
+                    device{first, static_cast<std::uint32_t>(count),
+                        static_cast<T>(this->function.old_value),
+                        static_cast<T>(this->function.new_value)}}
+                    .make_command();
+            }
+            else
+            {
+                static_assert(Tiles::template takes<T>,
+                    "hpx::replace_if with tensix_executor runs on the tiles "
+                    "with par_simd, or with predicates that may take packs: "
+                    "mark the predicate with hpx::simd_safe (see "
+                    "hpx::traits::is_simd_safe)");
+                using device =
+                    ::tensix::experimental::datapar::replace_if_chunk<T, Pred>;
+                return call_kernel<device>{
+                    device{first, static_cast<std::uint32_t>(count),
+                        static_cast<T>(new_value), this->function}}
+                    .make_command();
+            }
+        }
+    };
+
+    // The kernel that runs one chunk of hpx::replace_copy or
+    // hpx::replace_copy_if (see replace_chunk_kernel), which give a
+    // zip_iterator over the input and the output vector
+    HPX_CXX_CORE_EXPORT template <typename Pred, typename New, typename Tiles>
+    struct replace_copy_chunk_kernel : loop_kernel<Pred>
+    {
+        using result_type = void;
+        New new_value;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_zip_iterator_v<Iterator>,
+                "hpx::replace_copy and hpx::replace_copy_if with "
+                "tensix_executor need the iterators of hpx::compute::vector "
+                "with block_allocator");
+            auto const& its = hpx::get<0>(chunk).get_iterator_tuple();
+            return make_replace_copy_command(hpx::get<1>(chunk),
+                hpx::get<2>(chunk), detail::get_target_ptr(hpx::get<0>(its)),
+                detail::get_target_ptr(hpx::get<1>(its)));
+        }
+
+    private:
+        template <typename T, typename U>
+        command make_replace_copy_command(std::size_t const count,
+            std::size_t const before, target_ptr<T> const& in,
+            target_ptr<U> const& out) const
+        {
+            if (count > (std::numeric_limits<std::uint32_t>::max)())
+                this->throw_not_all();
+
+            std::size_t const block = this->get_block(in, count, before);
+            std::uint32_t const first =
+                this->get_block_ptr(in, block, count).address();
+            std::uint32_t const dest =
+                this->get_block_ptr(out, block, count).address();
+            using value_type = std::remove_const_t<T>;
+            if constexpr (is_replace_values_v<Pred>)
+            {
+                using device =
+                    ::tensix::experimental::datapar::replace_copy_chunk<
+                        value_type, U>;
+                return call_kernel<device>{
+                    device{first, static_cast<std::uint32_t>(count), dest,
+                        static_cast<value_type>(this->function.old_value),
+                        static_cast<U>(this->function.new_value)}}
+                    .make_command();
+            }
+            else
+            {
+                static_assert(Tiles::template takes<value_type>,
+                    "hpx::replace_copy_if with tensix_executor runs on the "
+                    "tiles with par_simd, or with predicates that may take "
+                    "packs: mark the predicate with hpx::simd_safe (see "
+                    "hpx::traits::is_simd_safe)");
+                using device =
+                    ::tensix::experimental::datapar::replace_copy_if_chunk<
+                        value_type, U, Pred>;
+                return call_kernel<device>{
+                    device{first, static_cast<std::uint32_t>(count), dest,
+                        static_cast<U>(new_value), this->function}}
+                    .make_command();
             }
         }
     };
@@ -705,6 +871,52 @@ namespace hpx::tensix::experimental { namespace detail {
             return transform_chunk_kernel<function,
                 tiles_rule_t<Policy, decltype(loop.f_.f.f_)>>{
                 {f, &targets, nullptr}};
+        }
+    };
+
+    // the chunks of hpx::replace_if without projection, and of hpx::replace
+    // (see replace_function)
+    template <typename Result, typename Policy, typename F, typename T,
+        typename Proj>
+        requires(names_tile_backend_v<Policy> &&
+            std::is_same_v<Proj, hpx::identity> && !std::is_array_v<T>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+        hpx::threads::detail::function_with_size<
+            hpx::parallel::detail::replace_if_iteration<Policy, F, T, Proj>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            auto const& it = loop.f_.f;
+            auto const& pred = detail::unwrap_function(it.f_);
+            using function = replace_function<std::decay_t<decltype(pred)>, T>;
+            return replace_chunk_kernel<typename function::type, T,
+                tiles_rule_t<Policy, F>>{
+                {function::get(pred, it.new_value_.get()), &targets, nullptr},
+                it.new_value_.get()};
+        }
+    };
+
+    // the chunks of hpx::replace_copy_if without projection, and of
+    // hpx::replace_copy (see replace_function)
+    template <typename Result, typename Policy, typename F, typename T,
+        typename Proj>
+        requires(names_tile_backend_v<Policy> &&
+            std::is_same_v<Proj, hpx::identity> && !std::is_array_v<T>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+        hpx::threads::detail::function_with_size<hpx::parallel::detail::
+                replace_copy_if_iteration<Policy, F, T, Proj>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            auto const& it = loop.f_.f;
+            auto const& pred = detail::unwrap_function(it.f_);
+            using function = replace_function<std::decay_t<decltype(pred)>, T>;
+            return replace_copy_chunk_kernel<typename function::type, T,
+                tiles_rule_t<Policy, F>>{
+                {function::get(pred, it.new_value_.get()), &targets, nullptr},
+                it.new_value_.get()};
         }
     };
 }}    // namespace hpx::tensix::experimental::detail
