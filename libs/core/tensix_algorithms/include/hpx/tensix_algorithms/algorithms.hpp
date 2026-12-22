@@ -124,7 +124,7 @@ namespace hpx::tensix::experimental { namespace detail {
         }
         static void get_result(std::uint32_t const*) {}
 
-    private:
+    protected:
         // the index of the element of an iterator, in its vector
         template <typename Iterator>
         static std::uint64_t first_index(Iterator const& it)

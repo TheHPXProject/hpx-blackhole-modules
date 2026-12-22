@@ -10,6 +10,7 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/core_pool.hpp>
+#include <hpx/async_tensix/datapar_backend.hpp>
 #include <hpx/async_tensix/detail/kernel_lookup.hpp>
 #include <hpx/async_tensix/get_targets.hpp>
 #include <hpx/async_tensix/kernel/bind_kernel.hpp>
@@ -178,6 +179,10 @@ namespace hpx::tensix::experimental {
         using execution_category = hpx::execution::parallel_execution_tag;
         using executor_parameters_type =
             hpx::execution::experimental::default_parameters;
+#if defined(HPX_TENSIX_HAVE_DATAPAR_BACKEND)
+        // the vectorized chunks of HPX's algorithms run on the tiles
+        using datapar_backend = tile_backend;
+#endif
         /// \endcond
 
         /// For all targets that exist when the executor is used, see

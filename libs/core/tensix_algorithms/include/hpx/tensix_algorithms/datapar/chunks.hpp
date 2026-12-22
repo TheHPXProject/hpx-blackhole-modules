@@ -1,0 +1,71 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+/// \file hpx/tensix_algorithms/datapar/chunks.hpp
+///
+/// The kernels that run one chunk of HPX's vectorized algorithms on the
+/// compute processors of a Tensix core: what tensix_executor sends for
+/// hpx::transform and the others with par_simd.on(exec), see
+/// tensix_algorithms/datapar_algorithms.hpp. Plain C++ with the datapar loops
+/// of this module, no header of HPX: the program on the Tensix cores includes
+/// it too.
+///
+/// The application lists the kernels it uses in the kernel list of the
+/// namespace of its function objects, for instance
+/// \code
+///     namespace app {
+///         struct scale_shift { float scale, shift; ... };
+///         HPX_TENSIX_KERNELS(
+///             tensix::experimental::datapar::transform_chunk<float, float,
+///                 scale_shift>);
+///     }
+/// \endcode
+/// The kernel list is found through the function object, a template argument
+/// of the kernel. The function object is copied to the Tensix core with the
+/// kernel: it must be trivially copyable, with members of 4 bytes and at most
+/// 16 bytes, and take its packs by const reference (see transform.hpp).
+
+#pragma once
+
+#include <hpx/async_tensix/kernel/compute.hpp>
+#include <hpx/tensix_algorithms/datapar/transform.hpp>
+
+#include <cstdint>
+
+namespace tensix::experimental::datapar {
+
+    /// A chunk of hpx::transform with one input: the addresses of its first
+    /// elements in the memory of the core, and their number
+    template <typename T, typename U, typename F>
+    struct transform_chunk
+    {
+        std::uint32_t first, count, dest;
+        F f;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::transform_n(tensix::core_pointer<T const>(first), count,
+                tensix::core_pointer<U>(dest), f);
+        }
+    };
+
+    /// A chunk of hpx::transform with two inputs
+    template <typename T1, typename T2, typename U, typename F>
+    struct transform2_chunk
+    {
+        std::uint32_t first1, count, first2, dest;
+        F f;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::transform_n(tensix::core_pointer<T1 const>(first1), count,
+                tensix::core_pointer<T2 const>(first2),
+                tensix::core_pointer<U>(dest), f);
+        }
+    };
+}    // namespace tensix::experimental::datapar

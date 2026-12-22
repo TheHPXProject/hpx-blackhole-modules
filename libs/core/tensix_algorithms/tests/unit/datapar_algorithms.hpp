@@ -1,0 +1,47 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// The function objects of datapar_algorithms.cpp and the chunk kernels that
+// run them on the compute processors of a Tensix core
+
+#pragma once
+
+#include <hpx/async_tensix/kernel/kernel_list.hpp>
+#include <hpx/tensix_algorithms/datapar/chunks.hpp>
+
+#include <cstdint>
+
+namespace app {
+
+    // x * scale + shift, on elements and on tile packs
+    struct scale_shift
+    {
+        float scale, shift;
+
+        template <typename V>
+        V operator()(V const& v) const
+        {
+            return v * scale + shift;
+        }
+    };
+
+    // x * y + shift
+    struct multiply_add
+    {
+        float shift;
+
+        template <typename V>
+        V operator()(V const& x, V const& y) const
+        {
+            return x * y + shift;
+        }
+    };
+
+    namespace datapar = ::tensix::experimental::datapar;
+
+    HPX_TENSIX_KERNELS(datapar::transform_chunk<float, float, scale_shift>,
+        datapar::transform2_chunk<float, float, float, multiply_add>);
+}    // namespace app
