@@ -157,6 +157,7 @@ namespace hpx::tensix::experimental {
         {
             callback_type callback;
             std::size_t results;
+            std::uint64_t written = 0;    // MEASUREMENT ONLY
         };
 
         std::uint32_t read_word(std::size_t offset);
