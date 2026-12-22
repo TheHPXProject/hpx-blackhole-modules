@@ -112,6 +112,40 @@ if(HPX_TENSIX_PROGRAM_DIR
   endif()
 endif()
 
+# HPX's vectorized algorithms with the real program of the compute processors,
+# in ttsim (or for a card, see compute_kernels above)
+if(HPX_WITH_DATAPAR
+   AND (HPX_TENSIX_PROGRAM_DIR
+        OR (HPX_TENSIX_CXX_COMPILER
+            AND HPX_TENSIX_OBJCOPY
+            AND tt_metal_llk_FOUND))
+)
+  set(simulator)
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    set(simulator SIMULATOR)
+  endif()
+
+  target_compile_definitions(
+    datapar_algorithms_test PRIVATE DATAPAR_ALGORITHMS_PROGRAM
+  )
+  add_hpx_tensix_program(
+    datapar_algorithms_program
+    COMPUTE_HEADER datapar_algorithms.hpp
+    COMPUTE_NAMESPACE app ${simulator}
+    TARGET datapar_algorithms_test
+  )
+
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    add_hpx_unit_test(
+      "modules.tensix_algorithms" datapar_algorithms_ttsim
+      EXECUTABLE datapar_algorithms
+      PSEUDO_DEPS_NAME datapar_algorithms
+      THREADS_PER_LOCALITY 4
+      ARGS --on=ttsim --ttsim=${HPX_TENSIX_TTSIM_LIBRARY}
+    )
+  endif()
+endif()
+
 # The same with the real program for the Tensix cores, in Tenstorrent's
 # simulator
 if(HPX_TENSIX_CXX_COMPILER
