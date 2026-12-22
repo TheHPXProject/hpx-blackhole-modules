@@ -66,6 +66,19 @@ namespace hpx::tensix::experimental {
         virtual void read(
             std::uint32_t address, std::uint32_t* to, std::size_t n) = 0;
 
+        /// Copy \a n words to the memory of the Tensix core like write, but
+        /// they may arrive after those of later calls, until order is called
+        /// on the same thread of the operating system. Cheaper: on the card,
+        /// most of the time of a write is spent waiting until the network has
+        /// delivered it.
+        virtual void post(
+            std::uint32_t address, std::uint32_t const* from, std::size_t n);
+
+        /// The words of all calls of post on this thread of the operating
+        /// system, to any Tensix core whose memory has this type, arrive
+        /// before those of later calls.
+        virtual void order();
+
         /// Start the program. It then waits for commands.
         virtual void start() = 0;
 
@@ -118,6 +131,9 @@ namespace hpx::tensix::experimental {
             std::size_t n) override;
         void read(
             std::uint32_t address, std::uint32_t* to, std::size_t n) override;
+        void post(std::uint32_t address, std::uint32_t const* from,
+            std::size_t n) override;
+        void order() override;
         void start() override;
         void stop() override;
         std::uint32_t data_end() const noexcept override;

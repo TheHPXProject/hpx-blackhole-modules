@@ -89,6 +89,15 @@ namespace hpx::tensix::experimental {
 
     device_memory::~device_memory() = default;
 
+    // Elsewhere than on the card, the writes arrive in order anyway.
+    void device_memory::post(std::uint32_t const address,
+        std::uint32_t const* from, std::size_t const n)
+    {
+        write(address, from, n);
+    }
+
+    void device_memory::order() {}
+
     std::uint32_t device_memory::data_end() const noexcept
     {
         return l1_size;
@@ -274,6 +283,16 @@ namespace hpx::tensix::experimental {
             std::copy_n(from, n, l1.at(address));
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
         }
+        // without waiting for the network, see order
+        void post(std::uint32_t const address, std::uint32_t const* from,
+            std::size_t const n)
+        {
+            if (address >= l1_size)
+                return registers.write(address, from, n);
+
+            std::copy_n(from, n, l1.at(address));
+        }
+
         void read(
             std::uint32_t const address, std::uint32_t* to, std::size_t const n)
         {
@@ -316,6 +335,19 @@ namespace hpx::tensix::experimental {
         std::uint32_t const address, std::uint32_t* to, std::size_t const n)
     {
         data_->read(address, to, n);
+    }
+
+    void card_memory::post(std::uint32_t const address,
+        std::uint32_t const* from, std::size_t const n)
+    {
+        data_->post(address, from, n);
+    }
+
+    // A fence waits until the network has delivered all writes of this CPU
+    // core, to all Tensix cores.
+    void card_memory::order()
+    {
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);
     }
 
     void card_memory::start()

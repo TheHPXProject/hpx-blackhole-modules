@@ -105,6 +105,19 @@ namespace hpx::tensix::experimental {
         void submit(invocation&& i);
         void submit(std::vector<invocation>&& v);
 
+        /// Commands for one Tensix core, see submit(std::vector<batch>&&).
+        struct batch
+        {
+            tensix_core* core;
+            std::vector<invocation> invocations;
+        };
+
+        /// Submit commands to several Tensix cores at once, like submit for
+        /// each of them, but cheaper: on the card, the commands of all of them
+        /// arrive with one wait for the network instead of one for each core
+        /// (see device_memory::order). A core may appear more than once.
+        static void submit(std::vector<batch>&& batches);
+
         /// Copy words to or from the memory of the Tensix core.
         void write(
             std::uint32_t address, std::uint32_t const* from, std::size_t n);
@@ -147,6 +160,9 @@ namespace hpx::tensix::experimental {
         };
 
         std::uint32_t read_word(std::size_t offset);
+        void accept(std::vector<invocation>&& v);
+        bool stage();
+        void publish();
         void send();
         void poll(std::vector<finished>& done);
         void fail_all(std::vector<finished>& done);

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -309,12 +310,7 @@ namespace hpx::tensix::experimental {
             error = error_;
             if (!error)
             {
-                // before they can end
-                detail::core_registry::get().open.fetch_add(
-                    v.size(), std::memory_order_relaxed);
-                if (active_.empty())
-                    progress_ = true;    // the timeout starts now
-                std::move(v.begin(), v.end(), std::back_inserter(waiting_));
+                accept(HPX_MOVE(v));
                 send();
             }
         }
@@ -325,8 +321,123 @@ namespace hpx::tensix::experimental {
         }
     }
 
-    // Move commands to the ring while there is room. Called with mtx_ held.
-    void tensix_core::send()
+    void tensix_core::submit(std::vector<batch>&& batches)
+    {
+        // one batch for each core, in the order in which they are locked
+        std::sort(batches.begin(), batches.end(),
+            [](batch const& lhs, batch const& rhs) {
+                return std::less<tensix_core*>()(lhs.core, rhs.core);
+            });
+        auto out = batches.begin();
+        for (auto first = batches.begin(); first != batches.end();)
+        {
+            auto const last = std::find_if(first, batches.end(),
+                [&](batch const& b) { return b.core != first->core; });
+            std::for_each(std::next(first), last, [&](batch& b) {
+                std::move(b.invocations.begin(), b.invocations.end(),
+                    std::back_inserter(first->invocations));
+            });
+            if (!first->invocations.empty())
+            {
+                if (out != first)    // not onto itself, which would empty it
+                    *out = HPX_MOVE(*first);
+                ++out;
+            }
+            first = last;
+        }
+        batches.erase(out, batches.end());
+        if (batches.empty())
+            return;
+        if (batches.size() == 1)
+        {
+            batches.front().core->submit(HPX_MOVE(batches.front().invocations));
+            return;
+        }
+
+        // Lock all of them, without holding one while waiting for another
+        // (the thread may be suspended there).
+        std::vector<std::unique_lock<hpx::spinlock>> locks;
+        locks.reserve(batches.size());
+        for (;;)
+        {
+            locks.emplace_back(batches.front().core->mtx_);
+            bool const all = std::all_of(
+                std::next(batches.begin()), batches.end(), [&](batch& b) {
+                    std::unique_lock<hpx::spinlock> l(
+                        b.core->mtx_, std::try_to_lock);
+                    if (!l.owns_lock())
+                        return false;
+                    locks.push_back(HPX_MOVE(l));
+                    return true;
+                });
+            if (all)
+                break;
+            locks.clear();
+            hpx::execution_base::this_thread::yield("tensix_core::submit");
+        }
+
+        // The commands of all cores, one wait for each type of memory until
+        // they have arrived, then the counters and one more wait (see
+        // publish). Nothing between the first post and the last order may
+        // suspend the thread, as order waits only for the writes of the CPU
+        // core it runs on.
+        std::vector<std::pair<batch*, std::exception_ptr>> failed;
+        std::vector<tensix_core*> staged;
+        std::for_each(batches.begin(), batches.end(), [&](batch& b) {
+            if (b.core->error_)
+            {
+                failed.emplace_back(&b, b.core->error_);
+                return;
+            }
+            b.core->accept(HPX_MOVE(b.invocations));
+            if (b.core->stage())
+                staged.push_back(b.core);
+        });
+        // one memory of each type
+        std::vector<device_memory*> types;
+        std::for_each(staged.begin(), staged.end(), [&](tensix_core* core) {
+            device_memory& memory = *core->memory_;
+            if (std::none_of(types.begin(), types.end(),
+                    [&](device_memory const* other) {
+                        return typeid(*other) == typeid(memory);
+                    }))
+            {
+                types.push_back(&memory);
+            }
+        });
+        auto const order = [&] {
+            std::for_each(types.begin(), types.end(),
+                [](device_memory* memory) { memory->order(); });
+        };
+        order();
+        std::for_each(staged.begin(), staged.end(),
+            [](tensix_core* core) { core->publish(); });
+        order();
+
+        locks.clear();
+
+        std::for_each(failed.begin(), failed.end(), [](auto& f) {
+            std::for_each(f.first->invocations.begin(),
+                f.first->invocations.end(),
+                [&](invocation& i) { i.callback(f.second, nullptr); });
+        });
+    }
+
+    // Take commands to run. Called with mtx_ held.
+    void tensix_core::accept(std::vector<invocation>&& v)
+    {
+        // before they can end
+        detail::core_registry::get().open.fetch_add(
+            v.size(), std::memory_order_relaxed);
+        if (active_.empty())
+            progress_ = true;    // the timeout starts now
+        std::move(v.begin(), v.end(), std::back_inserter(waiting_));
+    }
+
+    // Write commands to the ring while there is room, without waiting until
+    // they have arrived (see device_memory::post). Whether any were written.
+    // Called with mtx_ held.
+    bool tensix_core::stage()
     {
         bool sent = false;
         for (; !waiting_.empty() && active_.size() != mailbox::slots;
@@ -341,19 +452,34 @@ namespace hpx::tensix::experimental {
             std::uint32_t words[n + 2] = {c.operation};
             std::copy_n(c.arguments, command::max_arguments, words + 1);
             words[n + 1] = c.results[0];
-            memory_->write(command_address(submitted_++), words,
+            memory_->post(command_address(submitted_++), words,
                 detail::has_halo_update(c.operation) ? n + 2 : n);
 
             active_.push_back({HPX_MOVE(waiting_.front().callback),
                 waiting_.front().results});
             waiting_.pop_front();
         }
+        return sent;
+    }
 
-        // the counter after the commands
-        if (sent)
+    // The counter after the commands, once they have arrived. It has to
+    // arrive before the mutex is released: the next counter may be written by
+    // another CPU core, and must not arrive before this one (see send).
+    // Called with mtx_ held.
+    void tensix_core::publish()
+    {
+        memory_->post(
+            mailbox_address + offsetof(mailbox, submitted), &submitted_, 1);
+    }
+
+    // Move commands to the ring while there is room. Called with mtx_ held.
+    void tensix_core::send()
+    {
+        if (stage())
         {
-            memory_->write(
-                mailbox_address + offsetof(mailbox, submitted), &submitted_, 1);
+            memory_->order();
+            publish();
+            memory_->order();
         }
     }
 

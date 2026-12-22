@@ -437,13 +437,16 @@ namespace hpx::tensix::experimental {
             std::vector<kernel_end> ends(commands.size());
             if (!commands.empty())
             {
+                // all cores at once, see tensix_core::submit
                 detail::command_waiter waiter(commands.size());
+                auto batches = batches_of(targets);
                 for (std::size_t i = 0; i != commands.size(); ++i)
                 {
-                    core_of(targets[i % targets.size()])
-                        .submit({commands[i], make_callback(ends[i], waiter),
+                    batches[i % targets.size()].invocations.push_back(
+                        {commands[i], make_callback(ends[i], waiter),
                             result_words<kernel_type>()});
                 }
+                tensix_core::submit(HPX_MOVE(batches));
                 waiter.wait();
             }
 
@@ -478,22 +481,18 @@ namespace hpx::tensix::experimental {
             std::vector<hpx::future<
                 typename std::decay_t<decltype(kernel)>::result_type>>
                 results;
-            std::vector<std::vector<tensix_core::invocation>> work(
-                targets.size());
+            auto batches = batches_of(targets);
 
             std::size_t i = 0;
             for (auto const& element : shape)
             {
                 results.emplace_back();
-                work[i++ % targets.size()].push_back(
+                batches[i++ % targets.size()].invocations.push_back(
                     make_invocation(kernel, results.back(), element, ts...));
             }
 
-            for (std::size_t c = 0; c != targets.size(); ++c)
-            {
-                if (!work[c].empty())
-                    core_of(targets[c]).submit(HPX_MOVE(work[c]));
-            }
+            // all cores at once, see tensix_core::submit
+            tensix_core::submit(HPX_MOVE(batches));
             return results;
         }
 
@@ -501,6 +500,18 @@ namespace hpx::tensix::experimental {
         static tensix_core& core_of(target const& t) noexcept
         {
             return t.native_handle().get_device();
+        }
+
+        // an empty batch of commands for the core of each target
+        static std::vector<tensix_core::batch> batches_of(
+            std::vector<target> const& targets)
+        {
+            std::vector<tensix_core::batch> batches(targets.size());
+            std::transform(targets.begin(), targets.end(), batches.begin(),
+                [](target const& t) {
+                    return tensix_core::batch{&core_of(t), {}};
+                });
+            return batches;
         }
 
         // what the application has to read from the Tensix core

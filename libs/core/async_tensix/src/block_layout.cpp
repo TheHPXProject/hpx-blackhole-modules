@@ -41,6 +41,7 @@ namespace hpx::tensix::experimental::detail {
             std::vector<std::exception_ptr> errors(count);
             command_waiter waiter(count);
             auto* error = errors.data();
+            std::vector<tensix_core::batch> batches;
             for (std::size_t i = 0; i != commands.size(); ++i)
             {
                 std::vector<tensix_core::invocation> work;
@@ -54,10 +55,11 @@ namespace hpx::tensix::experimental::detail {
                         },
                         0});
                 }
-                if (!work.empty())
-                    targets[i].native_handle().get_device().submit(
-                        HPX_MOVE(work));
+                batches.push_back(
+                    {&targets[i].native_handle().get_device(), HPX_MOVE(work)});
             }
+            // all cores at once, see tensix_core::submit
+            tensix_core::submit(HPX_MOVE(batches));
             waiter.wait();
 
             for (auto const& e : errors)
@@ -86,6 +88,7 @@ namespace hpx::tensix::experimental::detail {
                 return hpx::make_ready_future();
 
             hpx::future<void> f = s->promise.get_future();
+            std::vector<tensix_core::batch> batches;
             for (std::size_t i = 0; i != commands.size(); ++i)
             {
                 std::vector<tensix_core::invocation> work;
@@ -104,10 +107,11 @@ namespace hpx::tensix::experimental::detail {
                         },
                         0});
                 }
-                if (!work.empty())
-                    targets[i].native_handle().get_device().submit(
-                        HPX_MOVE(work));
+                batches.push_back(
+                    {&targets[i].native_handle().get_device(), HPX_MOVE(work)});
             }
+            // all cores at once, see tensix_core::submit
+            tensix_core::submit(HPX_MOVE(batches));
             return f;
         }
     }    // namespace

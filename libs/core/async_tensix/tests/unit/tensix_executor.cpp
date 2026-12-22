@@ -285,6 +285,37 @@ void test_bulk(std::size_t const num_cores)
     HPX_TEST(exec.bulk_sync_execute(add, shape, 1u).empty());
 }
 
+// A target that appears twice: the commands of all of them are submitted
+// together, those for the same core merged, in their order.
+void test_bulk_same_core()
+{
+    std::vector<std::unique_ptr<tensix::tensix_core>> cores;
+    cores.push_back(make_core(0));
+    cores.push_back(make_core(1));
+    auto const targets = tensix::get_local_targets();
+    HPX_TEST_EQ(targets.size(), std::size_t(2));
+    tensix::tensix_executor exec(
+        std::vector<tensix::target>{targets[0], targets[1], targets[0]});
+
+    std::vector<std::uint32_t> shape(31);
+    std::iota(shape.begin(), shape.end(), 0u);
+    std::vector<std::uint32_t> const results =
+        exec.bulk_sync_execute(add, shape, 100u);
+    HPX_TEST_EQ(results.size(), shape.size());
+    for (std::uint32_t i = 0; i != results.size(); ++i)
+        HPX_TEST_EQ(results[i], 100u + i);
+
+    // elements 0, 2, 3, 5 on the first core, 1 and 4 on the second
+    std::vector<std::uint32_t> const addresses(6, tensix::data_address);
+    for (auto& f : exec.bulk_async_execute(append, addresses, 7u))
+        f.get();
+    std::uint32_t counts[2] = {};
+    cores[0]->read(tensix::data_address, &counts[0], 1);
+    cores[1]->read(tensix::data_address, &counts[1], 1);
+    HPX_TEST_EQ(counts[0], 4u);
+    HPX_TEST_EQ(counts[1], 2u);
+}
+
 void test_sync()
 {
     auto core = make_core();
@@ -393,6 +424,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
     test_bulk(1);
     if (vm["cores"].as<unsigned>() >= 3)
         test_bulk(3);
+    if (vm["cores"].as<unsigned>() >= 2)
+        test_bulk_same_core();
     test_sync();
     test_unknown_kernel();
     test_timeout();
