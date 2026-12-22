@@ -26,6 +26,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -359,6 +360,15 @@ namespace hpx::tensix::experimental {
             return;
         }
 
+        auto& timing = detail::launch_timing::get();
+        timing.submit_commands.add(1000 *
+            std::accumulate(batches.begin(), batches.end(), std::size_t(0),
+                [](std::size_t n, batch const& b) {
+                    return n + b.invocations.size();
+                }));
+        detail::launch_timing::scope const timed{timing.submit};
+        std::uint64_t const lock_start = detail::launch_timing::now();
+
         // Lock all of them, without holding one while waiting for another
         // (the thread may be suspended there).
         std::vector<std::unique_lock<hpx::spinlock>> locks;
@@ -380,6 +390,7 @@ namespace hpx::tensix::experimental {
             locks.clear();
             hpx::execution_base::this_thread::yield("tensix_core::submit");
         }
+        timing.lock_wait.add(detail::launch_timing::now() - lock_start);
 
         // The commands of all cores, one wait for each type of memory until
         // they have arrived, then the counters and one more wait (see
