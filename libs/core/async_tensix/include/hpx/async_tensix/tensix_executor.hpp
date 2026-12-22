@@ -24,6 +24,7 @@
 #include <hpx/modules/futures.hpp>
 #include <hpx/modules/timing.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
@@ -154,6 +155,32 @@ namespace hpx::tensix::experimental {
             std::atomic<std::size_t> open_;
             std::atomic<progress> now_{progress::running};
         };
+
+        // What each core costs a loop on the Tensix cores when nothing else
+        // is configured (hpx.task_size_chunk_size.tensix.core_cost_ns): one
+        // X280 thread starts the cores' kernels one after the other, about
+        // 2.8 us each on the card (2026-12-22: a 1024-element copy took 7.7
+        // us on 1 core, 28 us on 8 and 86 us on 30).
+        HPX_CXX_CORE_EXPORT inline constexpr std::chrono::nanoseconds
+            default_core_cost{2800};
+
+        // What starting the cores costs when nothing else is configured
+        // (hpx.task_size_chunk_size.tensix.start_cost_ns): none. On the
+        // host's cores a loop shorter than the start cost runs on the calling
+        // thread; tensix_executor always runs a loop on its cores, so the
+        // cost of the first core is paid either way.
+        HPX_CXX_CORE_EXPORT inline constexpr std::chrono::nanoseconds
+            default_start_cost{0};
+
+        // What running a loop on more than one core costs on the given number
+        // of Tensix cores: the values configured with
+        // hpx.task_size_chunk_size.tensix.<cores> and
+        // hpx.task_size_chunk_size.tensix, as for HPX's executors, with the
+        // defaults above in place of those of the host's cores for the cost
+        // of a core and the start cost.
+        HPX_CXX_CORE_EXPORT HPX_CORE_EXPORT
+            hpx::execution::experimental::chunking_costs
+            get_tensix_chunking_costs(std::size_t cores) noexcept;
     }    // namespace detail
 
     /// \brief Runs kernels on one or more Tensix cores.
@@ -293,6 +320,14 @@ namespace hpx::tensix::experimental {
             {
                 return targets().size();
             }
+        }
+
+        // ... with what more cores cost on these (see
+        // get_tensix_chunking_costs), ...
+        [[nodiscard]] hpx::execution::experimental::chunking_costs query(
+            hpx::execution::experimental::get_chunking_costs_t) const noexcept
+        {
+            return detail::get_tensix_chunking_costs(number_of_cores());
         }
 
         // ... then for an executor with this number of cores, ...
@@ -565,6 +600,29 @@ namespace hpx::tensix::experimental {
                     }
                 },
                 result_words<Kernel>()};
+        }
+
+        // the number of cores of targets(), 0 if there are none or they
+        // can't be listed
+        std::size_t number_of_cores() const noexcept
+        {
+            std::size_t cores = 0;
+            if (targets_)
+            {
+                cores = targets_->size();
+            }
+            else
+            {
+                try
+                {
+                    cores = detail::get_existing_targets().size();
+                }
+                catch (...)
+                {
+                    return 0;
+                }
+            }
+            return count_ != 0 ? (std::min) (count_, cores) : cores;
         }
 
         std::shared_ptr<std::vector<target> const> targets_;

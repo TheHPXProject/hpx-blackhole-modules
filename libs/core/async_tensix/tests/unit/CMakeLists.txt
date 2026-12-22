@@ -7,7 +7,7 @@
 set(tests tensix_core_pool tensix_executor)
 
 # Need no Tensix core, so they aren't run in ttsim below
-set(host_tests tensix_card_node tensix_core_lock)
+set(host_tests tensix_card_node tensix_chunking_costs tensix_core_lock)
 
 set(tensix_core_pool_PARAMETERS THREADS_PER_LOCALITY 4)
 set(tensix_executor_PARAMETERS THREADS_PER_LOCALITY 4)
@@ -27,6 +27,14 @@ foreach(test ${tests} ${host_tests})
 
   add_hpx_unit_test("modules.async_tensix" ${test} ${${test}_PARAMETERS})
 endforeach()
+
+# The same with values configured for the Tensix cores
+add_hpx_unit_test(
+  "modules.async_tensix" tensix_chunking_costs_configured
+  EXECUTABLE tensix_chunking_costs
+  PSEUDO_DEPS_NAME tensix_chunking_costs
+  ARGS --configured
+)
 
 # The same with the real program for the Tensix cores, in Tenstorrent's
 # simulator
