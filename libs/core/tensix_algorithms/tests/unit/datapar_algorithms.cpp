@@ -8,9 +8,13 @@
 // hpx::count_if, hpx::fill, hpx::for_each, hpx::transform and
 // hpx::transform_reduce (one and two inputs each) and hpx::reduce, with
 // par_simd and with par, run each chunk as a datapar loop on the core that has
-// its elements, against the standard algorithms on the CPU. std::plus<T> and
-// HPX's own operations become those of the loops (see device_operation). The
-// values are small whole numbers, so every result is exact.
+// its elements, against the standard algorithms on the CPU. With par, the
+// application's function objects are marked with hpx::simd_safe, which the
+// kernels take off for the program (that knows the function objects only);
+// the operations HPX knows, as std::plus, need no mark (see
+// hpx::traits::is_simd_safe). std::plus<T> and HPX's own operations become
+// those of the loops (see device_operation). The values are small whole
+// numbers, so every result is exact.
 //
 //   without options    threads stand in for the cores and run the kernels with
 //                      the host model of the tile pack
@@ -49,29 +53,6 @@
 #endif
 
 namespace ht = hpx::tensix::experimental;
-
-// The function objects take packs, so par may apply them to packs as well (as
-// par_simd does): marked here, not in datapar_algorithms.hpp, which the program
-// for the Tensix cores includes without HPX
-template <>
-struct hpx::traits::is_simd_safe<app::scale_shift, float> : std::true_type
-{
-};
-
-template <>
-struct hpx::traits::is_simd_safe<app::multiply_add, float> : std::true_type
-{
-};
-
-template <>
-struct hpx::traits::is_simd_safe<app::scale_in_place, float> : std::true_type
-{
-};
-
-template <>
-struct hpx::traits::is_simd_safe<app::larger_than, float> : std::true_type
-{
-};
 
 template <typename T>
 using vector = hpx::compute::vector<T, ht::block_allocator<T>>;
@@ -137,10 +118,11 @@ std::vector<float> values(std::size_t const n, std::mt19937& random)
     return v;
 }
 
-// every algorithm with the policy on as many cores
-template <typename Policy>
-void test_algorithms(
-    Policy const& base, std::size_t const cores, std::mt19937& random)
+// every algorithm with the policy on as many cores, the function objects
+// passed through mark
+template <typename Policy, typename Mark>
+void test_algorithms(Policy const& base, Mark const& mark,
+    std::size_t const cores, std::mt19937& random)
 {
     using hpx::execution::experimental::num_cores;
     auto const policy = base.on(ht::tensix_executor(ht::get_local_targets()))
@@ -160,7 +142,7 @@ void test_algorithms(
         app::scale_shift const f{static_cast<float>(1 + random() % 4) * 0.5f,
             static_cast<float>(random() % 9) + 1.0f};
         auto const last =
-            hpx::transform(policy, in.begin(), in.end(), out.begin(), f);
+            hpx::transform(policy, in.begin(), in.end(), out.begin(), mark(f));
         HPX_TEST(last == out.end());
 
         std::vector<float> expected(n);
@@ -175,7 +157,7 @@ void test_algorithms(
         hpx::copy(y.begin(), y.end(), in2.begin());
         app::multiply_add const g{static_cast<float>(random() % 9)};
         auto const last2 = hpx::transform(
-            policy, out.begin(), out.end(), in2.begin(), out.begin(), g);
+            policy, out.begin(), out.end(), in2.begin(), out.begin(), mark(g));
         HPX_TEST(last2 == out.end());
 
         std::transform(
@@ -185,7 +167,8 @@ void test_algorithms(
 
         // in place
         app::scale_in_place const h{static_cast<float>(1 + random() % 4)};
-        HPX_TEST(hpx::for_each(policy, out.begin(), out.end(), h) == out.end());
+        HPX_TEST(hpx::for_each(policy, out.begin(), out.end(), mark(h)) ==
+            out.end());
         std::for_each(expected.begin(), expected.end(), h);
         hpx::copy(out.begin(), out.end(), result.begin());
         HPX_TEST(same(result, expected, cores, "for_each"));
@@ -204,7 +187,7 @@ void test_algorithms(
         float const converted = std::transform_reduce(
             x.begin(), x.end(), init, std::plus<>(), twice);
         HPX_TEST_EQ(hpx::transform_reduce(policy, in.begin(), in.end(), init,
-                        std::plus<>(), twice),
+                        std::plus<>(), mark(twice)),
             converted);
 
         // the inputs times small numbers, at most 1,000 each
@@ -236,7 +219,7 @@ void test_algorithms(
         HPX_TEST_EQ(hpx::count(policy, in.begin(), in.end(), x[n / 2]),
             std::count(x.begin(), x.end(), x[n / 2]));
         app::larger_than const larger{static_cast<float>(random() % 100)};
-        HPX_TEST_EQ(hpx::count_if(policy, in.begin(), in.end(), larger),
+        HPX_TEST_EQ(hpx::count_if(policy, in.begin(), in.end(), mark(larger)),
             std::count_if(x.begin(), x.end(), larger));
     }
 }
@@ -249,8 +232,13 @@ int hpx_main(hpx::program_options::variables_map& vm)
         for (unsigned i = 0; i != vm["cores"].as<unsigned>(); ++i)
         {
             cores.push_back(make_core(vm, i));
-            test_algorithms(hpx::execution::par_simd, cores.size(), random);
-            test_algorithms(hpx::execution::par, cores.size(), random);
+            test_algorithms(
+                hpx::execution::par_simd, [](auto const& f) { return f; },
+                cores.size(), random);
+            test_algorithms(
+                hpx::execution::par,
+                [](auto const& f) { return hpx::simd_safe(f); }, cores.size(),
+                random);
         }
     }
     return hpx::local::finalize();
