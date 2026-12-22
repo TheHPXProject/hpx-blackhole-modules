@@ -43,13 +43,24 @@ namespace tensix::experimental::datapar {
             v.copy_to(first, vector_aligned_tag{});
             first += tile::size();
         }
+
+        // the first n elements of a tile (the last ones of the range): only
+        // they are stored back
+        template <typename T, typename F>
+        void for_each_stepn(T*& first, std::size_t const n, F& f)
+        {
+            simd<T, simd_abi::tile> v(first, n, vector_aligned_tag{});
+            f(v);
+            v.copy_to_n(first, n);
+            first += n;
+        }
     }    // namespace detail
 
     /// Calls f for every element of [first, first + count), as packs: single
     /// elements until first is aligned for a tile (at most 3 floats), whole
-    /// tiles, then single elements for the rest. f takes each pack by
-    /// reference and may change it; the pack is stored back. Returns
-    /// first + count, as HPX's loop does.
+    /// tiles, then one tile of the rest, of which only the elements of the
+    /// range are stored. f takes each pack by reference and may change it;
+    /// the pack is stored back. Returns first + count, as HPX's loop does.
     template <typename T, typename F>
     T* for_each_n(T* first, std::size_t count, F&& f)
     {
@@ -66,9 +77,9 @@ namespace tensix::experimental::datapar {
             detail::for_each_stepv(first, f);
         }
 
-        for (/**/; count != 0; --count)
+        if (count != 0)
         {
-            detail::for_each_step1(first, f);
+            detail::for_each_stepn(first, count, f);
         }
 
         return first;

@@ -18,9 +18,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <numeric>
 
 namespace tensix::experimental::backend {
@@ -50,7 +52,8 @@ namespace tensix::experimental::backend {
             for (std::uint32_t i = 0; i != detail::allocator.num_pending; ++i)
             {
                 auto const& p = detail::allocator.pending[i];
-                std::memcpy(p.address, dst[p.slot], sizeof(dst[0]));
+                std::memcpy(p.address, dst[p.slot],
+                    p.count == 0 ? sizeof(dst[0]) : p.count * sizeof(float));
             }
             detail::close_section();
         }
@@ -113,6 +116,21 @@ namespace tensix::experimental::backend {
     {
         ++counters.stores;
         detail::add_store(s, p);
+    }
+
+    // The first n elements. The other lanes are unspecified (on the device
+    // what follows the range in L1): NaN here, so that a loop that uses them
+    // fails its tests.
+    inline void load_n(std::uint32_t s, float const* p, std::size_t n) noexcept
+    {
+        ++counters.loads;
+        std::fill(std::copy_n(p, n, dst[s]), dst[s] + 1024,
+            std::numeric_limits<float>::quiet_NaN());
+    }
+    inline void store_n(std::uint32_t s, float* p, std::size_t n) noexcept
+    {
+        ++counters.stores;
+        detail::add_store(s, p, static_cast<std::uint32_t>(n));
     }
     inline void scalar_store(float* p, float v) noexcept
     {
