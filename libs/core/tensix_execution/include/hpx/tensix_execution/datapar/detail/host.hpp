@@ -26,15 +26,15 @@
 namespace tensix::experimental::backend {
 
     inline constexpr std::uint32_t invalid = detail::invalid_slot;
-    inline float dst[detail::dst_slots][1024];
+    inline TENSIX_SIMD_CORE_LOCAL float dst[detail::dst_slots][1024];
 
-    // statistics, for the host tests
+    // statistics, for the host tests (of the thread that runs the loops)
     struct counters_t
     {
         unsigned long loads = 0, stores = 0, sfpu_passes = 0, lane_reads = 0,
                       scalar_stores = 0;
     };
-    inline counters_t counters;
+    inline TENSIX_SIMD_CORE_LOCAL counters_t counters;
 
     inline std::uint32_t acquire() noexcept
     {

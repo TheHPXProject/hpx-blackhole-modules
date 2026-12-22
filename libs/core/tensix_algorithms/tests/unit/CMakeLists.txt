@@ -6,6 +6,11 @@
 
 set(tests tensix_algorithms)
 
+# HPX's vectorized algorithms with tensix_executor, see
+# tensix_algorithms/datapar_algorithms.hpp
+set(datapar_tests datapar_algorithms)
+set(datapar_algorithms_PARAMETERS THREADS_PER_LOCALITY 4)
+
 set(tensix_algorithms_PARAMETERS THREADS_PER_LOCALITY 4)
 
 # The datapar loops with the host model of the tile pack: no Tensix core, so not
@@ -23,7 +28,7 @@ set(host_tests
 # the test helpers of the module async_tensix
 set(common_dir ${CMAKE_CURRENT_SOURCE_DIR}/../../../async_tensix/tests/common)
 
-foreach(test ${tests} ${host_tests})
+foreach(test ${tests} ${host_tests} ${datapar_tests})
   set(sources ${test}.cpp)
 
   source_group("Source Files" FILES ${sources})
@@ -105,6 +110,57 @@ if(HPX_TENSIX_PROGRAM_DIR
       )
     endforeach()
   endif()
+endif()
+
+# HPX's vectorized algorithms with the real program of the compute processors,
+# in ttsim (or for a card, see compute_kernels above)
+if(HPX_WITH_DATAPAR
+   AND (HPX_TENSIX_PROGRAM_DIR
+        OR (HPX_TENSIX_CXX_COMPILER
+            AND HPX_TENSIX_OBJCOPY
+            AND tt_metal_llk_FOUND))
+)
+  set(simulator)
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    set(simulator SIMULATOR)
+  endif()
+
+  target_compile_definitions(
+    datapar_algorithms_test PRIVATE DATAPAR_ALGORITHMS_PROGRAM
+  )
+  add_hpx_tensix_program(
+    datapar_algorithms_program
+    COMPUTE_HEADER datapar_algorithms.hpp
+    COMPUTE_NAMESPACE app ${simulator}
+    TARGET datapar_algorithms_test
+  )
+
+  if(HPX_TENSIX_TTSIM_LIBRARY)
+    add_hpx_unit_test(
+      "modules.tensix_algorithms" datapar_algorithms_ttsim
+      EXECUTABLE datapar_algorithms
+      PSEUDO_DEPS_NAME datapar_algorithms
+      THREADS_PER_LOCALITY 4
+      ARGS --on=ttsim --ttsim=${HPX_TENSIX_TTSIM_LIBRARY}
+    )
+  endif()
+endif()
+
+# Must not compile, with the message of the static_assert that says why: with
+# HPX whose executors can name a datapar backend only
+if(HPX_WITH_DATAPAR
+   AND EXISTS
+       "${HPX_SOURCE_DIR}/libs/core/execution/include/hpx/execution/traits/policy_datapar_backend.hpp"
+)
+  add_hpx_unit_compile_test(
+    "modules.tensix_algorithms" fail_par_not_simd_safe
+    SOURCES fail_par_not_simd_safe.cpp
+    FOLDER "Tests/Unit/Modules/Core/TensixAlgorithms/CompileOnly"
+  )
+  set_tests_properties(
+    tests.unit.modules.tensix_algorithms.fail_par_not_simd_safe
+    PROPERTIES PASS_REGULAR_EXPRESSION "functions that may take packs"
+  )
 endif()
 
 # The same with the real program for the Tensix cores, in Tenstorrent's

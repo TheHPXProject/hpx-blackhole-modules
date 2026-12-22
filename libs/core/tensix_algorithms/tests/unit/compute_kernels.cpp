@@ -443,9 +443,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
                 b.run(which, 2 * 1024 + 5, 1, 1);
         }
 
-        // several cores at the same time (the host model of the pack exists
-        // only once)
-        if (!on_thread)
+        // several cores at the same time (on the host, each thread that
+        // stands in for a core has a host model of the pack of its own)
         {
             std::vector<std::unique_ptr<ht::tensix_core>> cores;
             for (unsigned i = 0; i != 3; ++i)
