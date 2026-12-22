@@ -20,6 +20,14 @@
 
 namespace tensix::experimental::detail {
 
+// The state of a core: on the host, where a thread stands in for each core
+// (simulated_memory), one per thread
+#if defined(TENSIX_SIMD_DEVICE)
+#define TENSIX_SIMD_CORE_LOCAL
+#else
+#define TENSIX_SIMD_CORE_LOCAL thread_local
+#endif
+
 #if !defined(TENSIX_SIMD_DST_SLOTS)
 #define TENSIX_SIMD_DST_SLOTS 4
 #endif
@@ -46,7 +54,7 @@ namespace tensix::experimental::detail {
     };
 
     // constant-initialized: tt-llk builds with -ftt-no-dyninit
-    inline constinit dst_slot_allocator allocator{};
+    inline constinit TENSIX_SIMD_CORE_LOCAL dst_slot_allocator allocator{};
 
     // returns the slot, and whether a section has to be opened
     inline std::uint32_t take_slot(bool& opens) noexcept
