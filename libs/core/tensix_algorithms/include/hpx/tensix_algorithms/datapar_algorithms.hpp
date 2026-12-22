@@ -8,9 +8,9 @@
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
 /// tiles of the Tensix cores: with par_simd.on(exec), each chunk of
-/// hpx::for_each, hpx::transform or hpx::reduce becomes one call of the
-/// datapar loop on the core that has its elements (see datapar/chunks.hpp for
-/// the kernels, which the application lists).
+/// hpx::for_each, hpx::transform, hpx::reduce or hpx::transform_reduce
+/// becomes one call of the datapar loop on the core that has its elements
+/// (see datapar/chunks.hpp for the kernels, which the application lists).
 ///
 /// Needs HPX with backends that executors can name, see
 /// async_tensix/datapar_backend.hpp.
@@ -34,12 +34,41 @@
 #include <cstddef>
 #include <cstdint>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
+#include <functional>
 #include <limits>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #endif
 
 namespace hpx::tensix::experimental { namespace detail {
+
+    // The operation for the loops on the tiles: those that HPX knows
+    // (binary_operation_of, also for HPX's own function objects, which the
+    // program on the Tensix cores can't name) become those of the standard
+    // library or of the tile pack, which the SFPU reduces; any other function
+    // object is passed as it is
+    HPX_CXX_CORE_EXPORT template <typename Op, typename T>
+    constexpr auto device_operation(Op const& op) noexcept
+    {
+        using hpx::traits::binary_operation;
+        constexpr binary_operation known =
+            hpx::traits::binary_operation_of_v<Op, T>;
+        if constexpr (known == binary_operation::plus)
+            return std::plus<>();
+        else if constexpr (known == binary_operation::multiplies)
+            return std::multiplies<>();
+        else if constexpr (known == binary_operation::minimum)
+            return ::tensix::experimental::minimum();
+        else if constexpr (known == binary_operation::maximum)
+            return ::tensix::experimental::maximum();
+        else
+            return op;
+    }
+
+    HPX_CXX_CORE_EXPORT template <typename Op, typename T>
+    using device_operation_t =
+        decltype(detail::device_operation<Op, T>(std::declval<Op const&>()));
 
     // The kernel that runs one chunk of hpx::transform with one or two
     // inputs: the chunk's elements have to be in the memory of one core, in
@@ -180,17 +209,38 @@ namespace hpx::tensix::experimental { namespace detail {
         }
     };
 
+    // The base of the kernels for chunks that don't say how many elements
+    // come before them, those of hpx::reduce and hpx::transform_reduce. The
+    // executor makes the commands in their order, so the kernel counts them:
+    // the same checks as for the other algorithms then.
+    HPX_CXX_CORE_EXPORT template <typename F>
+    struct counted_chunk_kernel : loop_kernel<F>
+    {
+        mutable std::size_t before = 0;
+
+        // the block of the next chunk, which starts at p (not empty)
+        template <typename T>
+        std::size_t next_block(
+            target_ptr<T> const& p, std::size_t const count) const
+        {
+            if (count == 0 ||
+                count > (std::numeric_limits<std::uint32_t>::max)())
+            {
+                this->throw_not_all();
+            }
+            std::size_t const block = this->get_block(p, count, before);
+            before += count;
+            return block;
+        }
+    };
+
     // The kernel that runs one chunk of hpx::reduce, which gives the
-    // elements of a vector. Its chunks don't say how many elements come
-    // before them, but the executor makes the commands in their order, so the
-    // kernel counts them: the same checks as for the other algorithms then.
+    // elements of a vector
     HPX_CXX_CORE_EXPORT template <typename T, typename Op>
-    struct reduce_chunk_kernel : loop_kernel<Op>
+    struct reduce_chunk_kernel : counted_chunk_kernel<Op>
     {
         using device = ::tensix::experimental::datapar::reduce_chunk<T, Op>;
         using result_type = T;
-
-        mutable std::size_t before = 0;
 
         template <typename Iterator>
         command make_command(
@@ -202,12 +252,7 @@ namespace hpx::tensix::experimental { namespace detail {
 
             std::size_t const count = hpx::get<1>(chunk);
             auto const p = detail::get_target_ptr(hpx::get<0>(chunk));
-            if (count == 0 ||
-                count > (std::numeric_limits<std::uint32_t>::max)())
-                this->throw_not_all();
-
-            std::size_t const block = this->get_block(p, count, before);
-            before += count;
+            std::size_t const block = this->next_block(p, count);
             return call_kernel<device>{
                 device{this->get_block_ptr(p, block, count).address(),
                     static_cast<std::uint32_t>(count), this->function}}
@@ -217,6 +262,82 @@ namespace hpx::tensix::experimental { namespace detail {
         static T get_result(std::uint32_t const* words)
         {
             return call_kernel<device>::get_result(words);
+        }
+    };
+
+    // The kernel that runs one chunk of hpx::transform_reduce, with one input
+    // (the elements of a vector) or two (a zip_iterator over two vectors).
+    // function is the conversion.
+    HPX_CXX_CORE_EXPORT template <typename T, typename Op, typename Convert>
+    struct transform_reduce_chunk_kernel : counted_chunk_kernel<Convert>
+    {
+        using result_type = T;
+
+        Op op;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t> const& chunk) const
+        {
+            std::size_t const count = hpx::get<1>(chunk);
+            if constexpr (is_target_iterator_v<Iterator>)
+            {
+                return make_reduce_command(
+                    count, detail::get_target_ptr(hpx::get<0>(chunk)));
+            }
+            else
+            {
+                static_assert(is_target_zip_iterator_v<Iterator>,
+                    "hpx::transform_reduce with tensix_executor and par_simd "
+                    "needs the iterators of hpx::compute::vector with "
+                    "block_allocator");
+                return hpx::invoke_fused(
+                    [&](auto const&... its) {
+                        return make_reduce_command(
+                            count, detail::get_target_ptr(its)...);
+                    },
+                    hpx::get<0>(chunk).get_iterator_tuple());
+            }
+        }
+
+        // the result is a T for each of the two kernels, read as call_kernel
+        // reads it
+        static T get_result(std::uint32_t const* words)
+        {
+            return call_kernel<::tensix::experimental::datapar::reduce_chunk<T,
+                Op>>::get_result(words);
+        }
+
+    private:
+        template <typename T1>
+        command make_reduce_command(
+            std::size_t const count, target_ptr<T1> const& p) const
+        {
+            using device =
+                ::tensix::experimental::datapar::transform_reduce_chunk<
+                    std::remove_const_t<T1>, T, Op, Convert>;
+            std::size_t const block = this->next_block(p, count);
+            return call_kernel<device>{
+                device{this->get_block_ptr(p, block, count).address(),
+                    static_cast<std::uint32_t>(count), op, this->function}}
+                .make_command();
+        }
+
+        template <typename T1, typename T2>
+        command make_reduce_command(std::size_t const count,
+            target_ptr<T1> const& p1, target_ptr<T2> const& p2) const
+        {
+            using device =
+                ::tensix::experimental::datapar::transform_reduce2_chunk<
+                    std::remove_const_t<T1>, std::remove_const_t<T2>, T, Op,
+                    Convert>;
+            std::size_t const block = this->next_block(p1, count);
+            return call_kernel<device>{
+                device{this->get_block_ptr(p1, block, count).address(),
+                    static_cast<std::uint32_t>(count),
+                    this->get_block_ptr(p2, block, count).address(), op,
+                    this->function}}
+                .make_command();
         }
     };
 
@@ -230,8 +351,45 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            return reduce_chunk_kernel<T, Reduce>{
-                {loop.f_.f.r_, &targets, nullptr}};
+            return reduce_chunk_kernel<T, device_operation_t<Reduce, T>>{
+                {{detail::device_operation<Reduce, T>(loop.f_.f.r_), &targets,
+                    nullptr}}};
+        }
+    };
+
+    // the chunks of hpx::transform_reduce with one input
+    template <typename Policy, typename T, typename Reduce, typename Convert>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>> &&
+            !std::is_same_v<Convert, hpx::identity>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
+        hpx::threads::detail::function_with_size<hpx::parallel::detail::
+                reduce_iteration<Policy, T, Reduce, Convert>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            return transform_reduce_chunk_kernel<T,
+                device_operation_t<Reduce, T>, Convert>{
+                {{loop.f_.f.conv_, &targets, nullptr}},
+                detail::device_operation<Reduce, T>(loop.f_.f.r_)};
+        }
+    };
+
+    // the chunks of hpx::transform_reduce with two inputs
+    template <typename Policy, typename T, typename Reduce, typename Convert>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
+        hpx::threads::detail::function_with_size<hpx::parallel::detail::
+                reduce_binary_iteration<Policy, T, Reduce, Convert>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            return transform_reduce_chunk_kernel<T,
+                device_operation_t<Reduce, T>, device_operation_t<Convert, T>>{
+                {{detail::device_operation<Convert, T>(loop.f_.f.conv_),
+                    &targets, nullptr}},
+                detail::device_operation<Reduce, T>(loop.f_.f.r_)};
         }
     };
 

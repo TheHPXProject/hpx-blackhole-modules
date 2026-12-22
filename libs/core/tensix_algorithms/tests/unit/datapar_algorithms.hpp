@@ -57,7 +57,9 @@ namespace app {
 
     HPX_TENSIX_KERNELS(datapar::for_each_chunk<float, scale_in_place>,
         datapar::transform_chunk<float, float, scale_shift>,
-        datapar::reduce_chunk<float, std::plus<float>>,
         datapar::reduce_chunk<float, std::plus<>>,
+        datapar::transform_reduce_chunk<float, float, std::plus<>, scale_shift>,
+        datapar::transform_reduce2_chunk<float, float, float, std::plus<>,
+            std::multiplies<>>,
         datapar::transform2_chunk<float, float, float, multiply_add>);
 }    // namespace app

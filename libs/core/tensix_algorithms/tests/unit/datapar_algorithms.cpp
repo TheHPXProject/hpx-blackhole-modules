@@ -5,8 +5,10 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 // HPX's vectorized algorithms with tensix_executor: hpx::for_each,
-// hpx::transform (one and two inputs) and hpx::reduce with par_simd runs each chunk as a datapar loop on the core that has its
-// elements, against std::transform on the CPU. The values are small whole
+// hpx::transform and hpx::transform_reduce (one and two inputs each) and
+// hpx::reduce with par_simd run each chunk as a datapar loop on the core that
+// has its elements, against the standard algorithms on the CPU. std::plus<T>
+// and HPX's own operations become those of the loops (see device_operation). The values are small whole
 // numbers, so every result is exact.
 //
 //   without options    threads stand in for the cores and run the kernels with
@@ -62,8 +64,11 @@ std::unique_ptr<ht::tensix_core> make_core(
         using handler = ht::call_program<
             app::datapar::for_each_chunk<float, app::scale_in_place>,
             app::datapar::transform_chunk<float, float, app::scale_shift>,
-            app::datapar::reduce_chunk<float, std::plus<float>>,
             app::datapar::reduce_chunk<float, std::plus<>>,
+            app::datapar::transform_reduce_chunk<float, float, std::plus<>,
+                app::scale_shift>,
+            app::datapar::transform_reduce2_chunk<float, float, float,
+                std::plus<>, std::multiplies<>>,
             app::datapar::transform2_chunk<float, float, float,
                 app::multiply_add>>;
         return std::make_unique<ht::tensix_core>(
@@ -174,6 +179,27 @@ void test_transform(std::size_t const cores, std::mt19937& random)
         HPX_TEST_EQ(
             hpx::reduce(policy, in.begin(), in.end(), init, std::plus<float>()),
             sum);
+
+        // 2x + 1 of the inputs, at most 1,001 each
+        app::scale_shift const twice{2.0f, 1.0f};
+        float const converted = std::transform_reduce(
+            x.begin(), x.end(), init, std::plus<>(), twice);
+        HPX_TEST_EQ(hpx::transform_reduce(policy, in.begin(), in.end(), init,
+                        std::plus<>(), twice),
+            converted);
+
+        // the inputs times small numbers, at most 1,000 each
+        std::uniform_int_distribution<int> small(-2, 2);
+        std::vector<float> z(n);
+        std::generate(z.begin(), z.end(),
+            [&] { return static_cast<float>(small(random)); });
+        vector<float> in3(n, alloc);
+        hpx::copy(z.begin(), z.end(), in3.begin());
+        float const dot =
+            std::transform_reduce(x.begin(), x.end(), z.begin(), init);
+        HPX_TEST_EQ(hpx::transform_reduce(
+                        policy, in.begin(), in.end(), in3.begin(), init),
+            dot);
     }
 }
 

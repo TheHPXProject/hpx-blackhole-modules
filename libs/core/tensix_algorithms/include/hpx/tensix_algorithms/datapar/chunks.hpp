@@ -34,6 +34,7 @@
 #include <hpx/tensix_algorithms/datapar/for_each.hpp>
 #include <hpx/tensix_algorithms/datapar/reduce.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
+#include <hpx/tensix_algorithms/datapar/transform_reduce.hpp>
 
 #include <cstdint>
 
@@ -70,6 +71,45 @@ namespace tensix::experimental::datapar {
             namespace tensix = hpx::tensix::experimental;
             T const* const p = tensix::core_pointer<T const>(first);
             return datapar::reduce_n(p + 1, count - 1, *p, op);
+        }
+    };
+
+    /// A chunk of hpx::transform_reduce with one input: convert of its
+    /// elements combined with op, starting with that of the first one. convert
+    /// takes elements and tiles alike.
+    template <typename T1, typename T, typename Op, typename Convert>
+    struct transform_reduce_chunk
+    {
+        std::uint32_t first, count;
+        [[no_unique_address]] Op op;
+        Convert convert;
+
+        T operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            T1 const* const p = tensix::core_pointer<T1 const>(first);
+            return datapar::transform_reduce_n(
+                p + 1, count - 1, T(convert(*p)), op, convert);
+        }
+    };
+
+    /// A chunk of hpx::transform_reduce with two inputs: convert(x, y) of
+    /// their pairs combined with op, starting with that of the first pair
+    template <typename T1, typename T2, typename T, typename Op,
+        typename Convert>
+    struct transform_reduce2_chunk
+    {
+        std::uint32_t first1, count, first2;
+        [[no_unique_address]] Op op;
+        Convert convert;
+
+        T operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            T1 const* const p1 = tensix::core_pointer<T1 const>(first1);
+            T2 const* const p2 = tensix::core_pointer<T2 const>(first2);
+            return datapar::transform_reduce_n(
+                p1 + 1, count - 1, p2 + 1, T(convert(*p1, *p2)), op, convert);
         }
     };
 
