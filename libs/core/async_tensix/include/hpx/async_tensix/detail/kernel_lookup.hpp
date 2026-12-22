@@ -16,10 +16,10 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/kernel/kernel_list.hpp>
+#include <hpx/modules/type_support.hpp>
 
 #include <cstddef>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
-#include <tuple>
 #include <type_traits>
 #include <utility>
 #endif
@@ -129,9 +129,10 @@ namespace hpx::tensix::experimental::detail {
         static constexpr bool found =
             exact_count != 0 || convertible_count == 1;
 
-        // (void after the entries: the first element exists in any case)
-        using type =
-            std::tuple_element_t<index(), std::tuple<Entries..., void>>;
+        // (void after the entries: the first element exists in any case; no
+        // std::tuple of them, which can't hold void, and which a constrained
+        // std::tuple_element of EVE instantiates)
+        using type = hpx::util::at_index_t<index(), Entries..., void>;
     };
 
     // Whether tensix_executor calls F with the arguments Ts through an entry
