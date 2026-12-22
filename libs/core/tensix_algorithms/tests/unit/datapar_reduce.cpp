@@ -59,6 +59,19 @@ void test_reduce_n(std::size_t n, std::size_t offset)
     // not std::plus<>: the accumulator tile is reduced lane by lane
     auto const add = [](auto const& a, auto const& b) { return a + b; };
     HPX_TEST_EQ(dp::reduce_n(first, n, 0.5f, add), expected);
+
+    // without an initial value, starting with the first element
+    if (n != 0)
+    {
+        float const from_first = hpx::reduce(
+            hpx::execution::seq, first + 1, first + n, first[0], std::plus<>());
+        HPX_TEST_EQ(dp::reduce_first_n(first, n), from_first);
+        HPX_TEST_EQ(dp::reduce_first_n(first, n, add), from_first);
+        HPX_TEST_EQ(dp::reduce_first_n(first, n, te::minimum()),
+            *hpx::min_element(hpx::execution::seq, first, first + n));
+        HPX_TEST_EQ(dp::reduce_first_n(first, n, te::maximum()),
+            *hpx::max_element(hpx::execution::seq, first, first + n));
+    }
 }
 
 // op against the same operation on values

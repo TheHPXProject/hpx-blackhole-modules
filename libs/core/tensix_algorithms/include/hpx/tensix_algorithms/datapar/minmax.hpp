@@ -74,8 +74,8 @@ namespace tensix::experimental::datapar {
             if (count == 0)
                 return 0;
 
-            T const value = datapar::reduce_n(
-                first + 1, count - 1, *first, selection<Last>(comp));
+            T const value =
+                datapar::reduce_first_n(first, count, selection<Last>(comp));
 
             // equivalent to the value: no element comes before (after) it
             auto const same = [&comp, value](auto const& v) {
