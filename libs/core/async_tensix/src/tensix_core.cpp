@@ -14,6 +14,8 @@
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
 
+#include "launch_timing.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -303,6 +305,9 @@ namespace hpx::tensix::experimental {
 
     void tensix_core::submit(std::vector<invocation>&& v)
     {
+        auto& timing = detail::launch_timing::get();
+        timing.submit_commands.add(v.size() * 1000);
+        detail::launch_timing::scope const timed{timing.submit};
         std::exception_ptr error;
         {
             std::lock_guard<hpx::spinlock> l(mtx_);
@@ -345,7 +350,7 @@ namespace hpx::tensix::experimental {
                 detail::has_halo_update(c.operation) ? n + 2 : n);
 
             active_.push_back({HPX_MOVE(waiting_.front().callback),
-                waiting_.front().results});
+                waiting_.front().results, detail::launch_timing::now()});
             waiting_.pop_front();
         }
 
@@ -360,13 +365,22 @@ namespace hpx::tensix::experimental {
     // Collect the commands that have ended.
     void tensix_core::poll(std::vector<finished>& done)
     {
+        auto& timing = detail::launch_timing::get();
         std::unique_lock<hpx::spinlock> l(mtx_, std::try_to_lock);
-        if (!l.owns_lock() || active_.empty())
+        if (!l.owns_lock())
+        {
+            timing.core_busy.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (active_.empty())
             return;
 
+        detail::launch_timing::scope const timed{timing.poll_read};
         std::uint32_t const completed = read_word(offsetof(mailbox, completed));
         std::uint32_t const count =
             detail::completed_since(completed, completed_);
+        if (count == 0)
+            timing.empty_reads.fetch_add(1, std::memory_order_relaxed);
         if (count != 0)
         {
             // a wrong value would end commands that don't exist
@@ -398,6 +412,8 @@ namespace hpx::tensix::experimental {
                         "kernel");
                 }
                 done.push_back(HPX_MOVE(f));
+                timing.latency.add(
+                    detail::launch_timing::now() - active_.front().written);
                 active_.pop_front();
             }
             progress_ = true;
