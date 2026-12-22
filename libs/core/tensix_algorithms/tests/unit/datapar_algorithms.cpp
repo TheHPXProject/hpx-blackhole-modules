@@ -4,8 +4,8 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// HPX's vectorized algorithms with tensix_executor: hpx::for_each and
-// hpx::transform (one and two inputs) with par_simd runs each chunk as a datapar loop on the core that has its
+// HPX's vectorized algorithms with tensix_executor: hpx::for_each,
+// hpx::transform (one and two inputs) and hpx::reduce with par_simd runs each chunk as a datapar loop on the core that has its
 // elements, against std::transform on the CPU. The values are small whole
 // numbers, so every result is exact.
 //
@@ -24,8 +24,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -60,6 +62,8 @@ std::unique_ptr<ht::tensix_core> make_core(
         using handler = ht::call_program<
             app::datapar::for_each_chunk<float, app::scale_in_place>,
             app::datapar::transform_chunk<float, float, app::scale_shift>,
+            app::datapar::reduce_chunk<float, std::plus<float>>,
+            app::datapar::reduce_chunk<float, std::plus<>>,
             app::datapar::transform2_chunk<float, float, float,
                 app::multiply_add>>;
         return std::make_unique<ht::tensix_core>(
@@ -161,6 +165,15 @@ void test_transform(std::size_t const cores, std::mt19937& random)
         std::for_each(expected.begin(), expected.end(), h);
         hpx::copy(out.begin(), out.end(), result.begin());
         HPX_TEST(same(result, expected, cores, "for_each"));
+
+        // sums of the inputs: every partial sum is a whole number below
+        // 2^24 in any order, so they are exact
+        float const init = static_cast<float>(random() % 9);
+        float const sum = std::accumulate(x.begin(), x.end(), init);
+        HPX_TEST_EQ(hpx::reduce(policy, in.begin(), in.end(), init), sum);
+        HPX_TEST_EQ(
+            hpx::reduce(policy, in.begin(), in.end(), init, std::plus<float>()),
+            sum);
     }
 }
 

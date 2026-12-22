@@ -343,6 +343,16 @@ namespace hpx::tensix::experimental { namespace detail {
         }
     };
 
+    // HPX's partitioners may name the chunk function as a reference (they
+    // forward an lvalue); the object holds a copy either way
+    template <typename Result, typename F>
+    struct kernel_of<
+        hpx::parallel::util::detail::partitioner_iteration<Result, F&>>
+      : kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+            std::remove_const_t<F>>>
+    {
+    };
+
     // what the two algorithms give to an executor
     template <typename Policy, typename F>
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,

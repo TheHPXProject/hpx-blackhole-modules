@@ -32,6 +32,7 @@
 
 #include <hpx/async_tensix/kernel/compute.hpp>
 #include <hpx/tensix_algorithms/datapar/for_each.hpp>
+#include <hpx/tensix_algorithms/datapar/reduce.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
 
 #include <cstdint>
@@ -51,6 +52,24 @@ namespace tensix::experimental::datapar {
         {
             namespace tensix = hpx::tensix::experimental;
             datapar::for_each_n(tensix::core_pointer<T>(first), count, f);
+        }
+    };
+
+    /// A chunk of hpx::reduce: its elements combined with op, starting with
+    /// the first one, as HPX's chunks do (it adds the initial value once, on
+    /// the host). A chunk is never empty. op is a reduction that reduce.hpp
+    /// knows, like std::plus<>, or a function object for elements and tiles.
+    template <typename T, typename Op>
+    struct reduce_chunk
+    {
+        std::uint32_t first, count;
+        [[no_unique_address]] Op op;
+
+        T operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            T const* const p = tensix::core_pointer<T const>(first);
+            return datapar::reduce_n(p + 1, count - 1, *p, op);
         }
     };
 

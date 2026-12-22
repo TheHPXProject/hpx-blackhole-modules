@@ -8,9 +8,9 @@
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
 /// tiles of the Tensix cores: with par_simd.on(exec), each chunk of
-/// hpx::for_each or hpx::transform becomes one call of the datapar loop on the
-/// core that has its elements (see datapar/chunks.hpp for the kernels, which
-/// the application lists).
+/// hpx::for_each, hpx::transform or hpx::reduce becomes one call of the
+/// datapar loop on the core that has its elements (see datapar/chunks.hpp for
+/// the kernels, which the application lists).
 ///
 /// Needs HPX with backends that executors can name, see
 /// async_tensix/datapar_backend.hpp.
@@ -177,6 +177,61 @@ namespace hpx::tensix::experimental { namespace detail {
             {
                 return for_each_chunk_kernel<function>{{f, &targets, nullptr}};
             }
+        }
+    };
+
+    // The kernel that runs one chunk of hpx::reduce, which gives the
+    // elements of a vector. Its chunks don't say how many elements come
+    // before them, but the executor makes the commands in their order, so the
+    // kernel counts them: the same checks as for the other algorithms then.
+    HPX_CXX_CORE_EXPORT template <typename T, typename Op>
+    struct reduce_chunk_kernel : loop_kernel<Op>
+    {
+        using device = ::tensix::experimental::datapar::reduce_chunk<T, Op>;
+        using result_type = T;
+
+        mutable std::size_t before = 0;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_iterator_v<Iterator>,
+                "hpx::reduce with tensix_executor and par_simd needs the "
+                "iterators of hpx::compute::vector with block_allocator");
+
+            std::size_t const count = hpx::get<1>(chunk);
+            auto const p = detail::get_target_ptr(hpx::get<0>(chunk));
+            if (count == 0 ||
+                count > (std::numeric_limits<std::uint32_t>::max)())
+                this->throw_not_all();
+
+            std::size_t const block = this->get_block(p, count, before);
+            before += count;
+            return call_kernel<device>{
+                device{this->get_block_ptr(p, block, count).address(),
+                    static_cast<std::uint32_t>(count), this->function}}
+                .make_command();
+        }
+
+        static T get_result(std::uint32_t const* words)
+        {
+            return call_kernel<device>::get_result(words);
+        }
+    };
+
+    // the chunks of hpx::reduce
+    template <typename Policy, typename T, typename Reduce>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
+        hpx::threads::detail::function_with_size<hpx::parallel::detail::
+                reduce_iteration<Policy, T, Reduce, hpx::identity>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            return reduce_chunk_kernel<T, Reduce>{
+                {loop.f_.f.r_, &targets, nullptr}};
         }
     };
 

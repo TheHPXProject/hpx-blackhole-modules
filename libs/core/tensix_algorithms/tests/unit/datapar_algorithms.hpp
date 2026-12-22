@@ -13,6 +13,7 @@
 #include <hpx/tensix_algorithms/datapar/chunks.hpp>
 
 #include <cstdint>
+#include <functional>
 
 namespace app {
 
@@ -56,5 +57,7 @@ namespace app {
 
     HPX_TENSIX_KERNELS(datapar::for_each_chunk<float, scale_in_place>,
         datapar::transform_chunk<float, float, scale_shift>,
+        datapar::reduce_chunk<float, std::plus<float>>,
+        datapar::reduce_chunk<float, std::plus<>>,
         datapar::transform2_chunk<float, float, float, multiply_add>);
 }    // namespace app
