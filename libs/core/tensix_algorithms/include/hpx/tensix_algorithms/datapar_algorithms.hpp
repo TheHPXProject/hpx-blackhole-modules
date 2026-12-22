@@ -53,7 +53,8 @@ namespace hpx::tensix::experimental { namespace detail {
     // (binary_operation_of, also for HPX's own function objects, which the
     // program on the Tensix cores can't name) become those of the standard
     // library or of the tile pack, which the SFPU reduces; any other function
-    // object is passed as it is
+    // object is passed without HPX's marks and annotations (hpx::simd_safe,
+    // annotated_function, ...), which the program can't name either
     HPX_CXX_CORE_EXPORT template <typename Op, typename T>
     constexpr auto device_operation(Op const& op) noexcept
     {
@@ -69,7 +70,7 @@ namespace hpx::tensix::experimental { namespace detail {
         else if constexpr (known == binary_operation::maximum)
             return ::tensix::experimental::maximum();
         else
-            return op;
+            return detail::unwrap_function(op);
     }
 
     HPX_CXX_CORE_EXPORT template <typename Op, typename T>
@@ -97,10 +98,22 @@ namespace hpx::tensix::experimental { namespace detail {
     inline constexpr bool takes_tiles_v =
         Vectorpack || hpx::traits::is_simd_safe_v<F, T>;
 
+    // takes_tiles_v for the kernels, which get the function without its marks
+    // (see unwrap_function): F is the function as the algorithm was given it
+    HPX_CXX_CORE_EXPORT template <bool Vectorpack, typename F>
+    struct tiles_rule
+    {
+        template <typename T>
+        static constexpr bool takes = takes_tiles_v<Vectorpack, F, T>;
+    };
+
+    HPX_CXX_CORE_EXPORT template <typename Policy, typename F>
+    using tiles_rule_t = tiles_rule<is_vectorpack_v<Policy>, std::decay_t<F>>;
+
     // The kernel that runs one chunk of hpx::transform with one or two
     // inputs: the chunk's elements have to be in the memory of one core, in
     // its block of each vector (see loop_kernel for the checks).
-    HPX_CXX_CORE_EXPORT template <typename F, bool Vectorpack>
+    HPX_CXX_CORE_EXPORT template <typename F, typename Tiles>
     struct transform_chunk_kernel : loop_kernel<F>
     {
         using result_type = void;
@@ -131,7 +144,7 @@ namespace hpx::tensix::experimental { namespace detail {
             std::size_t const before, target_ptr<T> const& in,
             target_ptr<U> const& out) const
         {
-            static_assert(takes_tiles_v<Vectorpack, F, std::remove_const_t<T>>,
+            static_assert(Tiles::template takes<std::remove_const_t<T>>,
                 "hpx::transform with tensix_executor runs on the tiles with "
                 "par_simd, or with functions that may take packs: mark the "
                 "function with hpx::simd_safe (see hpx::traits::is_simd_safe)");
@@ -155,7 +168,7 @@ namespace hpx::tensix::experimental { namespace detail {
             std::size_t const before, target_ptr<T1> const& in1,
             target_ptr<T2> const& in2, target_ptr<U> const& out) const
         {
-            static_assert(takes_tiles_v<Vectorpack, F, std::remove_const_t<T1>>,
+            static_assert(Tiles::template takes<std::remove_const_t<T1>>,
                 "hpx::transform with tensix_executor runs on the tiles with "
                 "par_simd, or with functions that may take packs: mark the "
                 "function with hpx::simd_safe (see hpx::traits::is_simd_safe)");
@@ -178,7 +191,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // The kernel that runs one chunk of hpx::for_each: a loop on the tiles
     // for the elements of a vector, the loop of loop_kernel otherwise (over
     // indices or a zip_iterator, which have no packs on the tiles)
-    HPX_CXX_CORE_EXPORT template <typename F, bool Vectorpack>
+    HPX_CXX_CORE_EXPORT template <typename F, typename Tiles>
     struct for_each_chunk_kernel : loop_kernel<F>
     {
         using result_type = void;
@@ -188,7 +201,7 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
         {
             if constexpr (is_target_iterator_v<Iterator> &&
-                takes_tiles_v<Vectorpack, F, std::iter_value_t<Iterator>>)
+                Tiles::template takes<std::iter_value_t<Iterator>>)
             {
                 return make_for_each_command(hpx::get<1>(chunk),
                     hpx::get<2>(chunk),
@@ -239,7 +252,8 @@ namespace hpx::tensix::experimental { namespace detail {
             }
             else
             {
-                return for_each_chunk_kernel<function, is_vectorpack_v<Policy>>{
+                return for_each_chunk_kernel<function,
+                    tiles_rule_t<Policy, decltype(loop.f_.f_)>>{
                     {f, &targets, nullptr}};
             }
         }
@@ -396,7 +410,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // The kernel that runs one chunk of hpx::count (Op is HPX's compare_to)
     // or hpx::count_if (Op is the predicate), which give the elements of a
     // vector
-    HPX_CXX_CORE_EXPORT template <typename Op, bool Vectorpack>
+    HPX_CXX_CORE_EXPORT template <typename Op, typename Tiles>
     struct count_chunk_kernel : counted_chunk_kernel<Op>
     {
         using result_type = std::uint32_t;
@@ -439,7 +453,7 @@ namespace hpx::tensix::experimental { namespace detail {
             }
             else
             {
-                static_assert(takes_tiles_v<Vectorpack, Op, value_type>,
+                static_assert(Tiles::template takes<value_type>,
                     "hpx::count_if with tensix_executor runs on the tiles with "
                     "par_simd, or with predicates that may take packs: mark "
                     "the predicate with hpx::simd_safe (see "
@@ -457,7 +471,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // (the elements of a vector) or two (a zip_iterator over two vectors).
     // function is the conversion.
     HPX_CXX_CORE_EXPORT template <typename T, typename Op, typename Convert,
-        bool Vectorpack>
+        typename Tiles>
     struct transform_reduce_chunk_kernel : counted_chunk_kernel<Convert>
     {
         using result_type = T;
@@ -502,8 +516,7 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_reduce_command(
             std::size_t const count, target_ptr<T1> const& p) const
         {
-            static_assert(
-                takes_tiles_v<Vectorpack, Convert, std::remove_const_t<T1>>,
+            static_assert(Tiles::template takes<std::remove_const_t<T1>>,
                 "hpx::transform_reduce with tensix_executor runs on the tiles "
                 "with par_simd, or with conversions that may take packs: mark "
                 "the conversion with hpx::simd_safe (see "
@@ -522,8 +535,7 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_reduce_command(std::size_t const count,
             target_ptr<T1> const& p1, target_ptr<T2> const& p2) const
         {
-            static_assert(
-                takes_tiles_v<Vectorpack, Convert, std::remove_const_t<T1>>,
+            static_assert(Tiles::template takes<std::remove_const_t<T1>>,
                 "hpx::transform_reduce with tensix_executor runs on the tiles "
                 "with par_simd, or with conversions that may take packs: mark "
                 "the conversion with hpx::simd_safe (see "
@@ -605,8 +617,9 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            return count_chunk_kernel<std::decay_t<decltype(loop.f_.f.op_)>,
-                is_vectorpack_v<Policy>>{{{loop.f_.f.op_, &targets, nullptr}}};
+            auto const& op = detail::unwrap_function(loop.f_.f.op_);
+            return count_chunk_kernel<std::decay_t<decltype(op)>,
+                tiles_rule_t<Policy, Op>>{{{op, &targets, nullptr}}};
         }
     };
 
@@ -626,9 +639,10 @@ namespace hpx::tensix::experimental { namespace detail {
                 "run on the tiles with par_simd, or with reductions that may "
                 "take packs: mark the reduction with hpx::simd_safe (see "
                 "hpx::traits::is_simd_safe)");
+            auto const& conv = detail::unwrap_function(loop.f_.f.conv_);
             return transform_reduce_chunk_kernel<T,
-                device_operation_t<Reduce, T>, Convert,
-                is_vectorpack_v<Policy>>{{{loop.f_.f.conv_, &targets, nullptr}},
+                device_operation_t<Reduce, T>, std::decay_t<decltype(conv)>,
+                tiles_rule_t<Policy, Convert>>{{{conv, &targets, nullptr}},
                 detail::device_operation<Reduce, T>(loop.f_.f.r_)};
         }
     };
@@ -650,7 +664,7 @@ namespace hpx::tensix::experimental { namespace detail {
                 "hpx::traits::is_simd_safe)");
             return transform_reduce_chunk_kernel<T,
                 device_operation_t<Reduce, T>, device_operation_t<Convert, T>,
-                is_vectorpack_v<Policy>>{
+                tiles_rule_t<Policy, Convert>>{
                 {{detail::device_operation<Convert, T>(loop.f_.f.conv_),
                     &targets, nullptr}},
                 detail::device_operation<Reduce, T>(loop.f_.f.r_)};
@@ -669,7 +683,8 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             auto const& f = detail::unwrap_function(loop.f_.f.f_);
             using function = std::decay_t<decltype(f)>;
-            return transform_chunk_kernel<function, is_vectorpack_v<Policy>>{
+            return transform_chunk_kernel<function,
+                tiles_rule_t<Policy, decltype(loop.f_.f.f_)>>{
                 {f, &targets, nullptr}};
         }
     };
@@ -687,7 +702,8 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             auto const& f = detail::unwrap_function(loop.f_.f.f_);
             using function = std::decay_t<decltype(f)>;
-            return transform_chunk_kernel<function, is_vectorpack_v<Policy>>{
+            return transform_chunk_kernel<function,
+                tiles_rule_t<Policy, decltype(loop.f_.f.f_)>>{
                 {f, &targets, nullptr}};
         }
     };
