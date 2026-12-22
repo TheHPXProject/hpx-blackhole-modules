@@ -8,8 +8,8 @@
 // libs/core/algorithms/tests/performance/benchmark_datapar_algorithms.hpp)
 // with tensix_executor: par_simd and par on the tiles of --cores Tensix cores
 // (see ../unit/datapar_cores.hpp for where they are), with the data in their
-// memory, for the algorithms that run there (fill, fill_n, fill_zero and the
-// element-wise ones, on float). With par, the function objects are marked
+// memory, for the algorithms that run there (fill, fill_n, fill_zero,
+// replace, replace_copy and the element-wise ones, on float). With par, the function objects are marked
 // with hpx::simd_safe. After the times of each point, a line "# cycles" gives
 // the clock cycles of one call on the core that took longest, and on all
 // cores. HPX's benchmark_datapar_algorithms gives the times of HPX's own
@@ -68,7 +68,6 @@ struct tile_functions
 struct tensix_target : datapar_benchmark::target_base
 {
     static constexpr bool runs_search = false;
-    static constexpr bool runs_replace = false;
     static constexpr bool host_memory = false;
 
     template <typename T>
