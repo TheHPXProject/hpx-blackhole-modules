@@ -40,8 +40,21 @@ namespace app {
         }
     };
 
+    // x = x * factor + 1, in place
+    struct scale_in_place
+    {
+        float factor;
+
+        template <typename V>
+        void operator()(V& v) const
+        {
+            v = v * factor + 1.0f;
+        }
+    };
+
     namespace datapar = ::tensix::experimental::datapar;
 
-    HPX_TENSIX_KERNELS(datapar::transform_chunk<float, float, scale_shift>,
+    HPX_TENSIX_KERNELS(datapar::for_each_chunk<float, scale_in_place>,
+        datapar::transform_chunk<float, float, scale_shift>,
         datapar::transform2_chunk<float, float, float, multiply_add>);
 }    // namespace app

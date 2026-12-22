@@ -31,11 +31,28 @@
 #pragma once
 
 #include <hpx/async_tensix/kernel/compute.hpp>
+#include <hpx/tensix_algorithms/datapar/for_each.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
 
 #include <cstdint>
 
 namespace tensix::experimental::datapar {
+
+    /// A chunk of hpx::for_each: the address of its first element in the
+    /// memory of the core, and the number of elements. f changes the packs it
+    /// is given, see for_each.hpp.
+    template <typename T, typename F>
+    struct for_each_chunk
+    {
+        std::uint32_t first, count;
+        F f;
+
+        void operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            datapar::for_each_n(tensix::core_pointer<T>(first), count, f);
+        }
+    };
 
     /// A chunk of hpx::transform with one input: the addresses of its first
     /// elements in the memory of the core, and their number

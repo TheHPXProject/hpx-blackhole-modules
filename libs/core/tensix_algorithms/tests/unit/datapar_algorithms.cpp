@@ -4,8 +4,8 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// HPX's vectorized algorithms with tensix_executor: hpx::transform (one and
-// two inputs) with par_simd runs each chunk as a datapar loop on the core that has its
+// HPX's vectorized algorithms with tensix_executor: hpx::for_each and
+// hpx::transform (one and two inputs) with par_simd runs each chunk as a datapar loop on the core that has its
 // elements, against std::transform on the CPU. The values are small whole
 // numbers, so every result is exact.
 //
@@ -58,6 +58,7 @@ std::unique_ptr<ht::tensix_core> make_core(
     if (on == "thread")
     {
         using handler = ht::call_program<
+            app::datapar::for_each_chunk<float, app::scale_in_place>,
             app::datapar::transform_chunk<float, float, app::scale_shift>,
             app::datapar::transform2_chunk<float, float, float,
                 app::multiply_add>>;
@@ -153,6 +154,13 @@ void test_transform(std::size_t const cores, std::mt19937& random)
             expected.begin(), expected.end(), y.begin(), expected.begin(), g);
         hpx::copy(out.begin(), out.end(), result.begin());
         HPX_TEST(same(result, expected, cores, "binary transform"));
+
+        // in place
+        app::scale_in_place const h{static_cast<float>(1 + random() % 4)};
+        HPX_TEST(hpx::for_each(policy, out.begin(), out.end(), h) == out.end());
+        std::for_each(expected.begin(), expected.end(), h);
+        hpx::copy(out.begin(), out.end(), result.begin());
+        HPX_TEST(same(result, expected, cores, "for_each"));
     }
 }
 
