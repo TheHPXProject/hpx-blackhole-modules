@@ -8,11 +8,13 @@
 // hpx::count_if, hpx::fill, hpx::for_each, hpx::transform and
 // hpx::transform_reduce (one and two inputs each) and hpx::reduce, with
 // par_simd and with par, run each chunk as a datapar loop on the core that has
-// its elements, against the standard algorithms on the CPU. With par, every
-// function object is marked with hpx::simd_safe, which the kernels take off
-// for the program (that knows the function objects only). std::plus<T> and
-// HPX's own operations become those of the loops (see device_operation). The
-// values are small whole numbers, so every result is exact.
+// its elements, against the standard algorithms on the CPU. With par, the
+// application's function objects are marked with hpx::simd_safe, which the
+// kernels take off for the program (that knows the function objects only);
+// the operations HPX knows, as std::plus, need no mark (see
+// hpx::traits::is_simd_safe). std::plus<T> and HPX's own operations become
+// those of the loops (see device_operation). The values are small whole
+// numbers, so every result is exact.
 //
 //   without options    threads stand in for the cores and run the kernels with
 //                      the host model of the tile pack
@@ -196,8 +198,8 @@ void test_algorithms(Policy const& base, Mark const& mark,
         float const init = static_cast<float>(random() % 9);
         float const sum = std::accumulate(x.begin(), x.end(), init);
         HPX_TEST_EQ(hpx::reduce(policy, in.begin(), in.end(), init), sum);
-        HPX_TEST_EQ(hpx::reduce(policy, in.begin(), in.end(), init,
-                        mark(std::plus<float>())),
+        HPX_TEST_EQ(
+            hpx::reduce(policy, in.begin(), in.end(), init, std::plus<float>()),
             sum);
 
         // 2x + 1 of the inputs, at most 1,001 each
@@ -205,7 +207,7 @@ void test_algorithms(Policy const& base, Mark const& mark,
         float const converted = std::transform_reduce(
             x.begin(), x.end(), init, std::plus<>(), twice);
         HPX_TEST_EQ(hpx::transform_reduce(policy, in.begin(), in.end(), init,
-                        mark(std::plus<>()), mark(twice)),
+                        std::plus<>(), mark(twice)),
             converted);
 
         // the inputs times small numbers, at most 1,000 each
