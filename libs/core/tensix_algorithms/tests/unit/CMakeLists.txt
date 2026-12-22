@@ -146,6 +146,23 @@ if(HPX_WITH_DATAPAR
   endif()
 endif()
 
+# Must not compile, with the message of the static_assert that says why: with
+# HPX whose executors can name a datapar backend only
+if(HPX_WITH_DATAPAR
+   AND EXISTS
+       "${HPX_SOURCE_DIR}/libs/core/execution/include/hpx/execution/traits/policy_datapar_backend.hpp"
+)
+  add_hpx_unit_compile_test(
+    "modules.tensix_algorithms" fail_par_not_simd_safe
+    SOURCES fail_par_not_simd_safe.cpp
+    FOLDER "Tests/Unit/Modules/Core/TensixAlgorithms/CompileOnly"
+  )
+  set_tests_properties(
+    tests.unit.modules.tensix_algorithms.fail_par_not_simd_safe
+    PROPERTIES PASS_REGULAR_EXPRESSION "functions that may take packs"
+  )
+endif()
+
 # The same with the real program for the Tensix cores, in Tenstorrent's
 # simulator
 if(HPX_TENSIX_CXX_COMPILER

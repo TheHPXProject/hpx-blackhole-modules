@@ -7,11 +7,16 @@
 /// \file hpx/tensix_algorithms/datapar_algorithms.hpp
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
-/// tiles of the Tensix cores: with par_simd.on(exec), each chunk of
-/// hpx::copy, hpx::count, hpx::count_if, hpx::fill, hpx::for_each,
-/// hpx::transform, hpx::reduce or hpx::transform_reduce becomes one call of the
-/// datapar loop on the core that has its elements (see datapar/chunks.hpp for
-/// the kernels, which the application lists).
+/// tiles of the Tensix cores: each chunk of hpx::copy, hpx::count,
+/// hpx::count_if, hpx::fill, hpx::for_each, hpx::transform, hpx::reduce or
+/// hpx::transform_reduce becomes one call of the datapar loop on the core that
+/// has its elements (see datapar/chunks.hpp for the kernels, which the
+/// application lists). With par_simd.on(exec) always; with par.on(exec) and
+/// the other policies where the function objects may take packs
+/// (hpx::traits::is_simd_safe: the operations HPX knows, and those marked with
+/// hpx::simd_safe), as HPX decides for its own datapar kernels. Otherwise
+/// hpx::for_each keeps the scalar loop of loop_kernel, and the others don't
+/// compile.
 ///
 /// Needs HPX with backends that executors can name, see
 /// async_tensix/datapar_backend.hpp.
@@ -71,10 +76,31 @@ namespace hpx::tensix::experimental { namespace detail {
     using device_operation_t =
         decltype(detail::device_operation<Op, T>(std::declval<Op const&>()));
 
+    // Whether the chunks of a policy on tensix_executor go to the tiles: the
+    // policy names the executor's backend, unless its parameters name another
+    // one (whose packs can't run there)
+    HPX_CXX_CORE_EXPORT template <typename Policy>
+    inline constexpr bool names_tile_backend_v = std::is_same_v<
+        hpx::parallel::traits::policy_datapar_backend_t<std::decay_t<Policy>>,
+        tile_backend>;
+
+    HPX_CXX_CORE_EXPORT template <typename Policy>
+    inline constexpr bool is_vectorpack_v =
+        hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>;
+
+    // Whether a chunk that applies F to elements of type T runs the loop on
+    // the tiles: always with par_simd; with the other policies where F may
+    // take packs, as HPX decides for its own datapar kernels
+    // (hpx::traits::is_simd_safe: the operations HPX knows, and the function
+    // objects marked with hpx::simd_safe)
+    HPX_CXX_CORE_EXPORT template <bool Vectorpack, typename F, typename T>
+    inline constexpr bool takes_tiles_v =
+        Vectorpack || hpx::traits::is_simd_safe_v<F, T>;
+
     // The kernel that runs one chunk of hpx::transform with one or two
     // inputs: the chunk's elements have to be in the memory of one core, in
     // its block of each vector (see loop_kernel for the checks).
-    HPX_CXX_CORE_EXPORT template <typename F>
+    HPX_CXX_CORE_EXPORT template <typename F, bool Vectorpack>
     struct transform_chunk_kernel : loop_kernel<F>
     {
         using result_type = void;
@@ -86,9 +112,8 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
         {
             static_assert(is_target_zip_iterator_v<Iterator>,
-                "hpx::transform with tensix_executor and par_simd "
-                "needs the iterators of hpx::compute::vector with "
-                "block_allocator");
+                "hpx::transform with tensix_executor needs the iterators "
+                "of hpx::compute::vector with block_allocator");
 
             return hpx::invoke_fused(
                 [&](auto const&... its) {
@@ -106,6 +131,10 @@ namespace hpx::tensix::experimental { namespace detail {
             std::size_t const before, target_ptr<T> const& in,
             target_ptr<U> const& out) const
         {
+            static_assert(takes_tiles_v<Vectorpack, F, std::remove_const_t<T>>,
+                "hpx::transform with tensix_executor runs on the tiles with "
+                "par_simd, or with functions that may take packs: mark the "
+                "function with hpx::simd_safe (see hpx::traits::is_simd_safe)");
             if (count > (std::numeric_limits<std::uint32_t>::max)())
                 this->throw_not_all();
 
@@ -126,6 +155,10 @@ namespace hpx::tensix::experimental { namespace detail {
             std::size_t const before, target_ptr<T1> const& in1,
             target_ptr<T2> const& in2, target_ptr<U> const& out) const
         {
+            static_assert(takes_tiles_v<Vectorpack, F, std::remove_const_t<T1>>,
+                "hpx::transform with tensix_executor runs on the tiles with "
+                "par_simd, or with functions that may take packs: mark the "
+                "function with hpx::simd_safe (see hpx::traits::is_simd_safe)");
             if (count > (std::numeric_limits<std::uint32_t>::max)())
                 this->throw_not_all();
 
@@ -145,7 +178,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // The kernel that runs one chunk of hpx::for_each: a loop on the tiles
     // for the elements of a vector, the loop of loop_kernel otherwise (over
     // indices or a zip_iterator, which have no packs on the tiles)
-    HPX_CXX_CORE_EXPORT template <typename F>
+    HPX_CXX_CORE_EXPORT template <typename F, bool Vectorpack>
     struct for_each_chunk_kernel : loop_kernel<F>
     {
         using result_type = void;
@@ -154,7 +187,8 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_command(
             hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
         {
-            if constexpr (is_target_iterator_v<Iterator>)
+            if constexpr (is_target_iterator_v<Iterator> &&
+                takes_tiles_v<Vectorpack, F, std::iter_value_t<Iterator>>)
             {
                 return make_for_each_command(hpx::get<1>(chunk),
                     hpx::get<2>(chunk),
@@ -188,7 +222,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // more specialized than the one of algorithms.hpp, which takes the halo
     // updates (see update_halo_after)
     template <typename Policy, typename F>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
         hpx::parallel::detail::for_each_iteration<Policy, F, hpx::identity>>>
     {
@@ -205,7 +239,8 @@ namespace hpx::tensix::experimental { namespace detail {
             }
             else
             {
-                return for_each_chunk_kernel<function>{{f, &targets, nullptr}};
+                return for_each_chunk_kernel<function, is_vectorpack_v<Policy>>{
+                    {f, &targets, nullptr}};
             }
         }
     };
@@ -248,7 +283,7 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t> const& chunk) const
         {
             static_assert(is_target_iterator_v<Iterator>,
-                "hpx::reduce with tensix_executor and par_simd needs the "
+                "hpx::reduce with tensix_executor needs the "
                 "iterators of hpx::compute::vector with block_allocator");
 
             std::size_t const count = hpx::get<1>(chunk);
@@ -282,7 +317,7 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t, std::size_t> const& chunk) const
         {
             static_assert(is_target_zip_iterator_v<Iterator>,
-                "hpx::copy with tensix_executor and par_simd needs the "
+                "hpx::copy with tensix_executor needs the "
                 "iterators of hpx::compute::vector with block_allocator");
 
             auto const& its = hpx::get<0>(chunk).get_iterator_tuple();
@@ -326,7 +361,7 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t> const& chunk) const
         {
             static_assert(is_target_iterator_v<Iterator>,
-                "hpx::fill with tensix_executor and par_simd needs the "
+                "hpx::fill with tensix_executor needs the "
                 "iterators of hpx::compute::vector with block_allocator");
             return make_fill_command(
                 hpx::get<1>(chunk), detail::get_target_ptr(hpx::get<0>(chunk)));
@@ -361,7 +396,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // The kernel that runs one chunk of hpx::count (Op is HPX's compare_to)
     // or hpx::count_if (Op is the predicate), which give the elements of a
     // vector
-    HPX_CXX_CORE_EXPORT template <typename Op>
+    HPX_CXX_CORE_EXPORT template <typename Op, bool Vectorpack>
     struct count_chunk_kernel : counted_chunk_kernel<Op>
     {
         using result_type = std::uint32_t;
@@ -371,8 +406,8 @@ namespace hpx::tensix::experimental { namespace detail {
             hpx::tuple<Iterator, std::size_t> const& chunk) const
         {
             static_assert(is_target_iterator_v<Iterator>,
-                "hpx::count and hpx::count_if with tensix_executor and "
-                "par_simd need the iterators of hpx::compute::vector with "
+                "hpx::count and hpx::count_if with tensix_executor "
+                "need the iterators of hpx::compute::vector with "
                 "block_allocator");
             return make_count_command(
                 hpx::get<1>(chunk), detail::get_target_ptr(hpx::get<0>(chunk)));
@@ -404,6 +439,11 @@ namespace hpx::tensix::experimental { namespace detail {
             }
             else
             {
+                static_assert(takes_tiles_v<Vectorpack, Op, value_type>,
+                    "hpx::count_if with tensix_executor runs on the tiles with "
+                    "par_simd, or with predicates that may take packs: mark "
+                    "the predicate with hpx::simd_safe (see "
+                    "hpx::traits::is_simd_safe)");
                 using device =
                     ::tensix::experimental::datapar::count_if_chunk<value_type,
                         Op>;
@@ -416,7 +456,8 @@ namespace hpx::tensix::experimental { namespace detail {
     // The kernel that runs one chunk of hpx::transform_reduce, with one input
     // (the elements of a vector) or two (a zip_iterator over two vectors).
     // function is the conversion.
-    HPX_CXX_CORE_EXPORT template <typename T, typename Op, typename Convert>
+    HPX_CXX_CORE_EXPORT template <typename T, typename Op, typename Convert,
+        bool Vectorpack>
     struct transform_reduce_chunk_kernel : counted_chunk_kernel<Convert>
     {
         using result_type = T;
@@ -436,7 +477,7 @@ namespace hpx::tensix::experimental { namespace detail {
             else
             {
                 static_assert(is_target_zip_iterator_v<Iterator>,
-                    "hpx::transform_reduce with tensix_executor and par_simd "
+                    "hpx::transform_reduce with tensix_executor "
                     "needs the iterators of hpx::compute::vector with "
                     "block_allocator");
                 return hpx::invoke_fused(
@@ -461,6 +502,12 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_reduce_command(
             std::size_t const count, target_ptr<T1> const& p) const
         {
+            static_assert(
+                takes_tiles_v<Vectorpack, Convert, std::remove_const_t<T1>>,
+                "hpx::transform_reduce with tensix_executor runs on the tiles "
+                "with par_simd, or with conversions that may take packs: mark "
+                "the conversion with hpx::simd_safe (see "
+                "hpx::traits::is_simd_safe)");
             using device =
                 ::tensix::experimental::datapar::transform_reduce_chunk<
                     std::remove_const_t<T1>, T, Op, Convert>;
@@ -475,6 +522,12 @@ namespace hpx::tensix::experimental { namespace detail {
         command make_reduce_command(std::size_t const count,
             target_ptr<T1> const& p1, target_ptr<T2> const& p2) const
         {
+            static_assert(
+                takes_tiles_v<Vectorpack, Convert, std::remove_const_t<T1>>,
+                "hpx::transform_reduce with tensix_executor runs on the tiles "
+                "with par_simd, or with conversions that may take packs: mark "
+                "the conversion with hpx::simd_safe (see "
+                "hpx::traits::is_simd_safe)");
             using device =
                 ::tensix::experimental::datapar::transform_reduce2_chunk<
                     std::remove_const_t<T1>, std::remove_const_t<T2>, T, Op,
@@ -491,7 +544,7 @@ namespace hpx::tensix::experimental { namespace detail {
 
     // the chunks of hpx::reduce
     template <typename Policy, typename T, typename Reduce>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
         hpx::threads::detail::function_with_size<hpx::parallel::detail::
                 reduce_iteration<Policy, T, Reduce, hpx::identity>>>>
@@ -499,6 +552,11 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
+            static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
+                "hpx::reduce and hpx::transform_reduce with tensix_executor "
+                "run on the tiles with par_simd, or with reductions that may "
+                "take packs: mark the reduction with hpx::simd_safe (see "
+                "hpx::traits::is_simd_safe)");
             return reduce_chunk_kernel<T, device_operation_t<Reduce, T>>{
                 {{detail::device_operation<Reduce, T>(loop.f_.f.r_), &targets,
                     nullptr}}};
@@ -507,7 +565,7 @@ namespace hpx::tensix::experimental { namespace detail {
 
     // the chunks of hpx::copy and hpx::copy_n
     template <typename Result, typename Policy>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
         hpx::threads::detail::function_with_size<
             hpx::parallel::detail::copy_iteration<Policy>>>>
@@ -521,7 +579,7 @@ namespace hpx::tensix::experimental { namespace detail {
 
     // the chunks of hpx::fill and hpx::fill_n
     template <typename Result, typename Policy, typename T>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
         hpx::threads::detail::function_with_size<
             hpx::parallel::detail::fill_n_iteration<Policy, T>>>>
@@ -538,7 +596,7 @@ namespace hpx::tensix::experimental { namespace detail {
     // the chunks of hpx::count and hpx::count_if without projection (which
     // they name as given, also as a reference)
     template <typename Result, typename Policy, typename Op, typename Proj>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>> &&
+        requires(names_tile_backend_v<Policy> &&
             std::is_same_v<std::decay_t<Proj>, hpx::identity>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
         hpx::threads::detail::function_with_size<
@@ -547,14 +605,14 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            return count_chunk_kernel<std::decay_t<decltype(loop.f_.f.op_)>>{
-                {{loop.f_.f.op_, &targets, nullptr}}};
+            return count_chunk_kernel<std::decay_t<decltype(loop.f_.f.op_)>,
+                is_vectorpack_v<Policy>>{{{loop.f_.f.op_, &targets, nullptr}}};
         }
     };
 
     // the chunks of hpx::transform_reduce with one input
     template <typename Policy, typename T, typename Reduce, typename Convert>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>> &&
+        requires(names_tile_backend_v<Policy> &&
             !std::is_same_v<Convert, hpx::identity>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
         hpx::threads::detail::function_with_size<hpx::parallel::detail::
@@ -563,16 +621,21 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
+            static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
+                "hpx::reduce and hpx::transform_reduce with tensix_executor "
+                "run on the tiles with par_simd, or with reductions that may "
+                "take packs: mark the reduction with hpx::simd_safe (see "
+                "hpx::traits::is_simd_safe)");
             return transform_reduce_chunk_kernel<T,
-                device_operation_t<Reduce, T>, Convert>{
-                {{loop.f_.f.conv_, &targets, nullptr}},
+                device_operation_t<Reduce, T>, Convert,
+                is_vectorpack_v<Policy>>{{{loop.f_.f.conv_, &targets, nullptr}},
                 detail::device_operation<Reduce, T>(loop.f_.f.r_)};
         }
     };
 
     // the chunks of hpx::transform_reduce with two inputs
     template <typename Policy, typename T, typename Reduce, typename Convert>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
         hpx::threads::detail::function_with_size<hpx::parallel::detail::
                 reduce_binary_iteration<Policy, T, Reduce, Convert>>>>
@@ -580,8 +643,14 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
+            static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
+                "hpx::reduce and hpx::transform_reduce with tensix_executor "
+                "run on the tiles with par_simd, or with reductions that may "
+                "take packs: mark the reduction with hpx::simd_safe (see "
+                "hpx::traits::is_simd_safe)");
             return transform_reduce_chunk_kernel<T,
-                device_operation_t<Reduce, T>, device_operation_t<Convert, T>>{
+                device_operation_t<Reduce, T>, device_operation_t<Convert, T>,
+                is_vectorpack_v<Policy>>{
                 {{detail::device_operation<Convert, T>(loop.f_.f.conv_),
                     &targets, nullptr}},
                 detail::device_operation<Reduce, T>(loop.f_.f.r_)};
@@ -590,7 +659,7 @@ namespace hpx::tensix::experimental { namespace detail {
 
     // the chunks of hpx::transform with one input and without projection
     template <typename Result, typename Policy, typename F>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
         hpx::threads::detail::function_with_size<hpx::parallel::detail::
                 transform_iteration<Policy, F, hpx::identity>>>>
@@ -600,13 +669,14 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             auto const& f = detail::unwrap_function(loop.f_.f.f_);
             using function = std::decay_t<decltype(f)>;
-            return transform_chunk_kernel<function>{{f, &targets, nullptr}};
+            return transform_chunk_kernel<function, is_vectorpack_v<Policy>>{
+                {f, &targets, nullptr}};
         }
     };
 
     // the chunks of hpx::transform with two inputs and without projections
     template <typename Result, typename Policy, typename F>
-        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>>)
+        requires(names_tile_backend_v<Policy>)
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
         hpx::threads::detail::function_with_size<
             hpx::parallel::detail::transform_binary_iteration<Policy, F,
@@ -617,7 +687,8 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             auto const& f = detail::unwrap_function(loop.f_.f.f_);
             using function = std::decay_t<decltype(f)>;
-            return transform_chunk_kernel<function>{{f, &targets, nullptr}};
+            return transform_chunk_kernel<function, is_vectorpack_v<Policy>>{
+                {f, &targets, nullptr}};
         }
     };
 }}    // namespace hpx::tensix::experimental::detail
