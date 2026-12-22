@@ -31,9 +31,11 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -59,6 +61,25 @@ static_assert(std::is_same_v<
     hpx::parallel::traits::executor_datapar_backend_t<ht::tensix_executor>,
     ht::tile_backend>);
 
+// The position of core i: below the first one (--x, --y), or with --node in
+// the share of that node of the card, as AccretiX takes it: three of the
+// columns 1 to 7 and 10 to 14 per node, all rows of a column before the next,
+// 30 cores (auto: the node this runs on)
+std::pair<unsigned, unsigned> position(
+    hpx::program_options::variables_map& vm, unsigned const i)
+{
+    if (!vm.count("node"))
+        return {vm["x"].as<unsigned>(), vm["y"].as<unsigned>() + i};
+
+    constexpr unsigned columns[] = {1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14};
+    constexpr unsigned rows = 10;
+    std::string const node = vm["node"].as<std::string>();
+    unsigned const n = node == "auto" ? ht::card_node() : std::stoul(node);
+    if (n > 3 || i >= 3 * rows)
+        throw std::invalid_argument("--node: 0 to 3 or auto, at most 30 cores");
+    return {columns[3 * n + i / rows], 2 + i % rows};
+}
+
 std::unique_ptr<ht::tensix_core> make_core(
     hpx::program_options::variables_map& vm, unsigned const i)
 {
@@ -73,8 +94,7 @@ std::unique_ptr<ht::tensix_core> make_core(
 
 #if defined(DATAPAR_ALGORITHMS_PROGRAM)
     ht::program const& p = datapar_algorithms_program();
-    unsigned const x = vm["x"].as<unsigned>();
-    unsigned const y = vm["y"].as<unsigned>() + i;
+    auto const [x, y] = position(vm, i);
     std::unique_ptr<ht::device_memory> memory;
     if (on == "ttsim")
     {
@@ -222,14 +242,39 @@ void test_algorithms(Policy const& base, Mark const& mark,
     }
 }
 
+// The numbers of cores to test with: --counts, a list such as 1,2,4,8, or
+// every number up to --cores
+std::vector<unsigned> core_counts(hpx::program_options::variables_map& vm)
+{
+    std::vector<unsigned> counts;
+    if (vm.count("counts"))
+    {
+        std::istringstream list(vm["counts"].as<std::string>());
+        for (std::string count; std::getline(list, count, ',');)
+            counts.push_back(static_cast<unsigned>(std::stoul(count)));
+        if (counts.empty() || !std::ranges::is_sorted(counts) ||
+            counts.front() == 0)
+        {
+            throw std::invalid_argument("--counts: increasing, from 1 on");
+        }
+    }
+    else
+    {
+        counts.resize(vm["cores"].as<unsigned>());
+        std::iota(counts.begin(), counts.end(), 1u);
+    }
+    return counts;
+}
+
 int hpx_main(hpx::program_options::variables_map& vm)
 {
     std::mt19937 random(vm["seed"].as<unsigned>());
     {
         std::vector<std::unique_ptr<ht::tensix_core>> cores;
-        for (unsigned i = 0; i != vm["cores"].as<unsigned>(); ++i)
+        for (unsigned const count : core_counts(vm))
         {
-            cores.push_back(make_core(vm, i));
+            std::generate_n(std::back_inserter(cores), count - cores.size(),
+                [&] { return make_core(vm, cores.size()); });
             test_algorithms(
                 hpx::execution::par_simd, [](auto const& f) { return f; },
                 cores.size(), random);
@@ -261,7 +306,12 @@ int main(int argc, char* argv[])
         ("x", value<unsigned>()->default_value(1),
          "position of the first core, the others are below it")
         ("y", value<unsigned>()->default_value(2), "")
-        ("cores", value<unsigned>()->default_value(3), "use this many cores")
+        ("node", value<std::string>(),
+         "the cores of this node's share of the card, 0 to 3 or auto")
+        ("cores", value<unsigned>()->default_value(3),
+         "test with 1 to this many cores")
+        ("counts", value<std::string>(),
+         "test with these numbers of cores only, as 1,2,4,8")
         ("seed", value<unsigned>()->default_value(4711), "");
     // clang-format on
     hpx::local::init_params params;
