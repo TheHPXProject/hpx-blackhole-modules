@@ -4,12 +4,13 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// HPX's vectorized algorithms with tensix_executor: hpx::for_each,
-// hpx::transform and hpx::transform_reduce (one and two inputs each) and
-// hpx::reduce with par_simd run each chunk as a datapar loop on the core that
-// has its elements, against the standard algorithms on the CPU. std::plus<T>
-// and HPX's own operations become those of the loops (see device_operation). The values are small whole
-// numbers, so every result is exact.
+// HPX's vectorized algorithms with tensix_executor: hpx::count, hpx::count_if,
+// hpx::for_each, hpx::transform and hpx::transform_reduce (one and two inputs
+// each) and hpx::reduce with par_simd run each chunk as a datapar loop on the
+// core that has its elements, against the standard algorithms on the CPU.
+// std::plus<T> and HPX's own operations become those of the loops (see
+// device_operation). The values are small whole numbers, so every result is
+// exact.
 //
 //   without options    threads stand in for the cores and run the kernels with
 //                      the host model of the tile pack
@@ -61,7 +62,8 @@ std::unique_ptr<ht::tensix_core> make_core(
     std::string const on = vm["on"].as<std::string>();
     if (on == "thread")
     {
-        using handler = ht::call_program<
+        using handler = ht::call_program<app::datapar::count_chunk<float>,
+            app::datapar::count_if_chunk<float, app::larger_than>,
             app::datapar::for_each_chunk<float, app::scale_in_place>,
             app::datapar::transform_chunk<float, float, app::scale_shift>,
             app::datapar::reduce_chunk<float, std::plus<>>,
@@ -200,6 +202,13 @@ void test_transform(std::size_t const cores, std::mt19937& random)
         HPX_TEST_EQ(hpx::transform_reduce(
                         policy, in.begin(), in.end(), in3.begin(), init),
             dot);
+
+        // counts
+        HPX_TEST_EQ(hpx::count(policy, in.begin(), in.end(), x[n / 2]),
+            std::count(x.begin(), x.end(), x[n / 2]));
+        app::larger_than const larger{static_cast<float>(random() % 100)};
+        HPX_TEST_EQ(hpx::count_if(policy, in.begin(), in.end(), larger),
+            std::count_if(x.begin(), x.end(), larger));
     }
 }
 

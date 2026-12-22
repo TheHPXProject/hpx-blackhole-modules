@@ -8,9 +8,10 @@
 ///
 /// Lets tensix_executor run the vectorized chunks of HPX's algorithms on the
 /// tiles of the Tensix cores: with par_simd.on(exec), each chunk of
-/// hpx::for_each, hpx::transform, hpx::reduce or hpx::transform_reduce
-/// becomes one call of the datapar loop on the core that has its elements
-/// (see datapar/chunks.hpp for the kernels, which the application lists).
+/// hpx::count, hpx::count_if, hpx::for_each, hpx::transform, hpx::reduce or
+/// hpx::transform_reduce becomes one call of the datapar loop on the core that
+/// has its elements (see datapar/chunks.hpp for the kernels, which the
+/// application lists).
 ///
 /// Needs HPX with backends that executors can name, see
 /// async_tensix/datapar_backend.hpp.
@@ -265,6 +266,72 @@ namespace hpx::tensix::experimental { namespace detail {
         }
     };
 
+    // whether hpx::count gives the predicate: HPX's compare_to
+    template <typename Op>
+    struct is_compare_to : std::false_type
+    {
+    };
+
+    template <typename V>
+    struct is_compare_to<hpx::parallel::detail::compare_to<V>> : std::true_type
+    {
+    };
+
+    // The kernel that runs one chunk of hpx::count (Op is HPX's compare_to)
+    // or hpx::count_if (Op is the predicate), which give the elements of a
+    // vector
+    HPX_CXX_CORE_EXPORT template <typename Op>
+    struct count_chunk_kernel : counted_chunk_kernel<Op>
+    {
+        using result_type = std::uint32_t;
+
+        template <typename Iterator>
+        command make_command(
+            hpx::tuple<Iterator, std::size_t> const& chunk) const
+        {
+            static_assert(is_target_iterator_v<Iterator>,
+                "hpx::count and hpx::count_if with tensix_executor and "
+                "par_simd need the iterators of hpx::compute::vector with "
+                "block_allocator");
+            return make_count_command(
+                hpx::get<1>(chunk), detail::get_target_ptr(hpx::get<0>(chunk)));
+        }
+
+        static std::uint32_t get_result(std::uint32_t const* words)
+        {
+            return words[0];
+        }
+
+    private:
+        template <typename T>
+        command make_count_command(
+            std::size_t const count, target_ptr<T> const& p) const
+        {
+            using value_type = std::remove_const_t<T>;
+            std::size_t const block = this->next_block(p, count);
+            std::uint32_t const first =
+                this->get_block_ptr(p, block, count).address();
+            auto const n = static_cast<std::uint32_t>(count);
+            if constexpr (is_compare_to<Op>::value)
+            {
+                using device =
+                    ::tensix::experimental::datapar::count_chunk<value_type>;
+                return call_kernel<device>{
+                    device{first, n,
+                        static_cast<value_type>(this->function.value_)}}
+                    .make_command();
+            }
+            else
+            {
+                using device =
+                    ::tensix::experimental::datapar::count_if_chunk<value_type,
+                        Op>;
+                return call_kernel<device>{device{first, n, this->function}}
+                    .make_command();
+            }
+        }
+    };
+
     // The kernel that runs one chunk of hpx::transform_reduce, with one input
     // (the elements of a vector) or two (a zip_iterator over two vectors).
     // function is the conversion.
@@ -354,6 +421,23 @@ namespace hpx::tensix::experimental { namespace detail {
             return reduce_chunk_kernel<T, device_operation_t<Reduce, T>>{
                 {{detail::device_operation<Reduce, T>(loop.f_.f.r_), &targets,
                     nullptr}}};
+        }
+    };
+
+    // the chunks of hpx::count and hpx::count_if without projection (which
+    // they name as given, also as a reference)
+    template <typename Result, typename Policy, typename Op, typename Proj>
+        requires(hpx::is_vectorpack_execution_policy_v<std::decay_t<Policy>> &&
+            std::is_same_v<std::decay_t<Proj>, hpx::identity>)
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
+        hpx::threads::detail::function_with_size<
+            hpx::parallel::detail::count_iteration<Policy, Op, Proj>>>>
+    {
+        template <typename Loop>
+        static auto call(Loop const& loop, std::vector<target> const& targets)
+        {
+            return count_chunk_kernel<std::decay_t<decltype(loop.f_.f.op_)>>{
+                {{loop.f_.f.op_, &targets, nullptr}}};
         }
     };
 

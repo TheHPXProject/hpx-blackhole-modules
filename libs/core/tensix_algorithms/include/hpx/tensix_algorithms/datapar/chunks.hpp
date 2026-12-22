@@ -31,6 +31,7 @@
 #pragma once
 
 #include <hpx/async_tensix/kernel/compute.hpp>
+#include <hpx/tensix_algorithms/datapar/count.hpp>
 #include <hpx/tensix_algorithms/datapar/for_each.hpp>
 #include <hpx/tensix_algorithms/datapar/reduce.hpp>
 #include <hpx/tensix_algorithms/datapar/transform.hpp>
@@ -39,6 +40,41 @@
 #include <cstdint>
 
 namespace tensix::experimental::datapar {
+
+    /// A chunk of hpx::count: how many of its elements are equal to value (a
+    /// core holds fewer than 2^32 elements, and std::size_t has 4 bytes on the
+    /// Tensix cores but 8 on the host)
+    template <typename T>
+    struct count_chunk
+    {
+        std::uint32_t first, count;
+        T value;
+
+        std::uint32_t operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            T const* const p = tensix::core_pointer<T const>(first);
+            return static_cast<std::uint32_t>(
+                datapar::count(p, p + count, value));
+        }
+    };
+
+    /// A chunk of hpx::count_if: for how many of its elements pred is true.
+    /// pred takes elements and tiles alike and returns a mask for tiles (see
+    /// count.hpp).
+    template <typename T, typename Pred>
+    struct count_if_chunk
+    {
+        std::uint32_t first, count;
+        Pred pred;
+
+        std::uint32_t operator()() const
+        {
+            namespace tensix = hpx::tensix::experimental;
+            return static_cast<std::uint32_t>(datapar::count_if_n(
+                tensix::core_pointer<T const>(first), count, pred));
+        }
+    };
 
     /// A chunk of hpx::for_each: the address of its first element in the
     /// memory of the core, and the number of elements. f changes the packs it
