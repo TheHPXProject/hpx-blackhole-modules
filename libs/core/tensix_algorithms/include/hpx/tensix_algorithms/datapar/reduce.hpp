@@ -29,6 +29,55 @@
 
 namespace tensix::experimental::datapar {
 
+    namespace detail {
+
+        // Combines the elements of [first, first + count) with op, and with
+        // init if has_init, else starting with the first of them (count isn't
+        // 0 then): the first aligned tile starts the accumulator tile, so a
+        // range that begins at a tile has no elements one by one before it.
+        template <typename T, typename Op>
+        T reduce_loop(T const* first, std::size_t count, T init,
+            bool const has_init, Op& op)
+        {
+            using tile = simd<T, simd_abi::tile>;
+            constexpr std::size_t size = tile::size();
+
+            bool started = has_init;
+            auto const combine = [&](T const value) {
+                init = started ? op(init, value) : value;
+                started = true;
+            };
+
+            for (/**/; count != 0 && !is_tile_aligned(first); --count)
+            {
+                combine(*first++);
+            }
+
+            if (count >= size)
+            {
+                auto const pack_op = pack_operation<T>(op);
+                tile acc(first, vector_aligned_tag{});
+                first += size;
+                count -= size;
+
+                for (/**/; count >= size; count -= size)
+                {
+                    acc = pack_op(acc, tile(first, vector_aligned_tag{}));
+                    first += size;
+                }
+
+                combine(tensix::experimental::reduce(acc, op));
+            }
+
+            for (/**/; count != 0; --count)
+            {
+                combine(*first++);
+            }
+
+            return init;
+        }
+    }    // namespace detail
+
     /// Combines init and every element of [first, first + count) with op,
     /// which takes two values and two tiles alike (std::plus<> by default). The
     /// SFPU reduces the last tile for std::plus, std::multiplies, minimum and
@@ -38,36 +87,18 @@ namespace tensix::experimental::datapar {
     template <typename T, typename Op = std::plus<>>
     T reduce_n(T const* first, std::size_t count, T init, Op op = {})
     {
-        using tile = simd<T, simd_abi::tile>;
-        constexpr std::size_t size = tile::size();
+        return detail::reduce_loop(first, count, init, true, op);
+    }
 
-        for (/**/; count != 0 && !detail::is_tile_aligned(first); --count)
-        {
-            init = op(init, *first++);
-        }
-
-        if (count >= size)
-        {
-            auto const pack_op = pack_operation<T>(op);
-            tile acc(first, vector_aligned_tag{});
-            first += size;
-            count -= size;
-
-            for (/**/; count >= size; count -= size)
-            {
-                acc = pack_op(acc, tile(first, vector_aligned_tag{}));
-                first += size;
-            }
-
-            init = op(init, tensix::experimental::reduce(acc, op));
-        }
-
-        for (/**/; count != 0; --count)
-        {
-            init = op(init, *first++);
-        }
-
-        return init;
+    /// The same without an initial value, starting with the first element
+    /// (count must not be 0), as HPX's chunks do. Cheaper than
+    /// reduce_n(first + 1, count - 1, *first, op) where first is aligned for
+    /// a tile: that would combine the 1,023 elements before the next tile one
+    /// by one.
+    template <typename T, typename Op = std::plus<>>
+    T reduce_first_n(T const* first, std::size_t count, Op op = {})
+    {
+        return detail::reduce_loop(first, count, T(), false, op);
     }
 
     /// The same for [first, last)

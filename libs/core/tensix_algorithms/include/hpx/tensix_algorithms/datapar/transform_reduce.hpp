@@ -33,19 +33,24 @@ namespace tensix::experimental::datapar {
     namespace detail {
 
         // Tiles only if all other ranges are aligned for a tile where the first
-        // one is.
+        // one is. With init if has_init, else starting with the first element
+        // (count isn't 0 then), see reduce_loop.
         template <typename T, typename Op, typename Convert, typename T1,
             typename... Ts>
-        T transform_reduce_loop(std::size_t count, T init, Op& op,
-            Convert& convert, T1 const* first, Ts const*... others)
+        T transform_reduce_loop(std::size_t count, T init, bool const has_init,
+            Op& op, Convert& convert, T1 const* first, Ts const*... others)
         {
             using tile = simd<T, simd_abi::tile>;
             constexpr std::size_t size = tile::size();
 
+            bool started = has_init;
+            auto const combine = [&](T const value) {
+                init = started ? op(init, value) : value;
+                started = true;
+            };
             auto const step1 = [&] {
-                T const value = convert_step<simd_abi::scalar>(
-                    element_aligned_tag{}, convert, first, others...);
-                init = op(init, value);
+                combine(convert_step<simd_abi::scalar>(
+                    element_aligned_tag{}, convert, first, others...));
             };
             auto const stepv = [&] {
                 return convert_step<simd_abi::tile>(
@@ -66,7 +71,7 @@ namespace tensix::experimental::datapar {
                     acc = pack_op(acc, stepv());
                 }
 
-                init = op(init, tensix::experimental::reduce(acc, op));
+                combine(tensix::experimental::reduce(acc, op));
             }
 
             for (/**/; count != 0; --count)
@@ -87,7 +92,18 @@ namespace tensix::experimental::datapar {
     {
         auto pack_convert = pack_operation<T1>(convert);
         return detail::transform_reduce_loop(
-            count, init, op, pack_convert, first);
+            count, init, true, op, pack_convert, first);
+    }
+
+    /// The same without an initial value, starting with convert of the first
+    /// element (count must not be 0), as HPX's chunks do (see reduce_first_n)
+    template <typename T, typename T1, typename Op, typename Convert>
+    T transform_reduce_first_n(
+        T1 const* first, std::size_t count, Op op, Convert convert)
+    {
+        auto pack_convert = pack_operation<T1>(convert);
+        return detail::transform_reduce_loop(
+            count, T(), false, op, pack_convert, first);
     }
 
     /// The same with two inputs: convert(pack1, pack2) for every pair of
@@ -101,7 +117,19 @@ namespace tensix::experimental::datapar {
     {
         auto pack_convert = pack_operation<T1>(convert);
         return detail::transform_reduce_loop(
-            count, init, op, pack_convert, first1, first2);
+            count, init, true, op, pack_convert, first1, first2);
+    }
+
+    /// The same without an initial value, starting with the first pair (count
+    /// must not be 0)
+    template <typename T, typename T1, typename T2, typename Op = std::plus<>,
+        typename Convert = std::multiplies<>>
+    T transform_reduce_first_n(T1 const* first1, std::size_t count,
+        T2 const* first2, Op op = {}, Convert convert = {})
+    {
+        auto pack_convert = pack_operation<T1>(convert);
+        return detail::transform_reduce_loop(
+            count, T(), false, op, pack_convert, first1, first2);
     }
 
     /// The same for [first, last)

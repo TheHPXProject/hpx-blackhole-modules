@@ -98,6 +98,19 @@ void test_one_input(std::size_t n, std::size_t offset)
     HPX_TEST_EQ(dp::transform_reduce_n(first, n, 0.5f, std::plus<>(),
                     [](auto const& v) { return v; }),
         hpx::reduce(hpx::execution::seq, first, first + n, 0.5f));
+
+    // without an initial value, starting with the first element
+    if (n != 0)
+    {
+        HPX_TEST_EQ(dp::transform_reduce_first_n<float>(
+                        first, n, std::plus<>(), shifted_square()),
+            hpx::transform_reduce(hpx::execution::seq, first + 1, first + n,
+                shifted_square()(first[0]), std::plus<>(), shifted_square()));
+        HPX_TEST_EQ(dp::transform_reduce_first_n<float>(
+                        first, n, te::maximum(), shifted_square()),
+            hpx::transform_reduce(hpx::execution::seq, first + 1, first + n,
+                shifted_square()(first[0]), &larger, shifted_square()));
+    }
 }
 
 void test_two_inputs(std::size_t n, std::size_t offset1, std::size_t offset2)
@@ -125,6 +138,14 @@ void test_two_inputs(std::size_t n, std::size_t offset1, std::size_t offset2)
                     first1, n, first2, -100.0f, te::maximum(), std::minus<>()),
         hpx::transform_reduce(hpx::execution::seq, first1, first1 + n, first2,
             -100.0f, &larger, std::minus<>()));
+
+    // without an initial value, starting with the first pair
+    if (n != 0)
+    {
+        HPX_TEST_EQ(dp::transform_reduce_first_n<float>(first1, n, first2),
+            hpx::transform_reduce(hpx::execution::seq, first1 + 1, first1 + n,
+                first2 + 1, first1[0] * first2[0]));
+    }
 }
 
 int hpx_main()

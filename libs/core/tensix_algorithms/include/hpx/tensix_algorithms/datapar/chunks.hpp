@@ -137,8 +137,8 @@ namespace tensix::experimental::datapar {
         T operator()() const
         {
             namespace tensix = hpx::tensix::experimental;
-            T const* const p = tensix::core_pointer<T const>(first);
-            return datapar::reduce_n(p + 1, count - 1, *p, op);
+            return datapar::reduce_first_n(
+                tensix::core_pointer<T const>(first), count, op);
         }
     };
 
@@ -155,9 +155,8 @@ namespace tensix::experimental::datapar {
         T operator()() const
         {
             namespace tensix = hpx::tensix::experimental;
-            T1 const* const p = tensix::core_pointer<T1 const>(first);
-            return datapar::transform_reduce_n(
-                p + 1, count - 1, T(convert(*p)), op, convert);
+            return datapar::transform_reduce_first_n<T>(
+                tensix::core_pointer<T1 const>(first), count, op, convert);
         }
     };
 
@@ -174,10 +173,9 @@ namespace tensix::experimental::datapar {
         T operator()() const
         {
             namespace tensix = hpx::tensix::experimental;
-            T1 const* const p1 = tensix::core_pointer<T1 const>(first1);
-            T2 const* const p2 = tensix::core_pointer<T2 const>(first2);
-            return datapar::transform_reduce_n(
-                p1 + 1, count - 1, p2 + 1, T(convert(*p1, *p2)), op, convert);
+            return datapar::transform_reduce_first_n<T>(
+                tensix::core_pointer<T1 const>(first1), count,
+                tensix::core_pointer<T2 const>(first2), op, convert);
         }
     };
 
