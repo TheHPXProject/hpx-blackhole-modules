@@ -175,9 +175,12 @@ namespace hpx::tensix::experimental {
         // What running a loop on more than one core costs on the given number
         // of Tensix cores: the values configured with
         // hpx.task_size_chunk_size.tensix.<cores> and
-        // hpx.task_size_chunk_size.tensix, as for HPX's executors, with the
-        // defaults above in place of those of the host's cores for the cost
-        // of a core and the start cost.
+        // hpx.task_size_chunk_size.tensix, as for HPX's executors. The module
+        // registers the Tensix cores with HPX as a device
+        // (register_executor_kind_defaults), so HPX's global values don't
+        // apply to them: a value that isn't configured for them is the
+        // default above, the minimal run time of a chunk the one compiled
+        // into HPX.
         HPX_CXX_CORE_EXPORT HPX_CORE_EXPORT
             hpx::execution::experimental::chunking_costs
             get_tensix_chunking_costs(std::size_t cores) noexcept;

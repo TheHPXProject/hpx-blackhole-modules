@@ -6,13 +6,10 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/tensix_executor.hpp>
+#include <hpx/modules/assertion.hpp>
 #include <hpx/modules/execution.hpp>
-#include <hpx/modules/format.hpp>
-#include <hpx/modules/runtime_local.hpp>
-#include <hpx/modules/util.hpp>
 
 #include <cstddef>
-#include <string>
 
 namespace hpx::tensix::experimental::detail {
 
@@ -20,65 +17,32 @@ namespace hpx::tensix::experimental::detail {
 
         namespace ex = hpx::execution::experimental;
 
-        // Whether HPX takes a value configured for the Tensix cores with the
-        // given key, for this number of cores or for all numbers: a number
-        // from 0 to 1e6, read as HPX reads the values of its executors.
-        bool is_configured(hpx::util::runtime_configuration const& cfg,
-            std::size_t const cores, char const* key)
+        // The Tensix cores as a kind of executor of their own, registered
+        // with HPX before the runtime reads its configuration: a device, so
+        // that HPX's global values, which are those of the host's cores,
+        // don't apply to them. A value that isn't configured for them
+        // (hpx.task_size_chunk_size.tensix and .tensix.<cores>) is the one
+        // below, a minimal run time of a chunk of zero the one compiled into
+        // HPX.
+        ex::detail::executor_kind_defaults tensix_kind_defaults() noexcept
         {
-            auto const configured = [&](std::string const& entry) {
-                double const v =
-                    hpx::util::get_entry_as<double>(cfg, entry, -1.0);
-                return v >= 0.0 && v <= 1e6;
-            };
-            return (cores != 0 &&
-                       configured(hpx::util::format(
-                           "hpx.task_size_chunk_size.tensix.{}.{}", cores,
-                           key))) ||
-                configured(hpx::util::format(
-                    "hpx.task_size_chunk_size.tensix.{}", key));
+            ex::detail::executor_kind_defaults defaults;
+            defaults.executor = "tensix";
+            defaults.start_cost = default_start_cost;
+            defaults.core_cost = default_core_cost;
+            defaults.device = true;
+            return defaults;
         }
+
+        [[maybe_unused]] bool const tensix_kind_registered =
+            ex::detail::register_executor_kind_defaults(tensix_kind_defaults());
     }    // namespace
 
     ex::chunking_costs get_tensix_chunking_costs(
         std::size_t const cores) noexcept
     {
-        // HPX's values for an executor named tensix: those configured for
-        // this number of cores, else for all numbers, else the defaults of
-        // HPX's executors on the host's cores
-        ex::chunking_costs costs =
-            ex::detail::get_executor_chunking_costs("tensix", cores);
-
-        // the module's defaults in place of the host's for what isn't
-        // configured
-        bool core_cost = false;
-        bool start_cost = false;
-        try
-        {
-            if (hpx::runtime const* const rt = hpx::get_runtime_ptr();
-                rt != nullptr)
-            {
-                core_cost =
-                    is_configured(rt->get_config(), cores, "core_cost_ns");
-                start_cost =
-                    is_configured(rt->get_config(), cores, "start_cost_ns");
-            }
-        }
-        catch (...)
-        {
-            // no memory to read the configuration: the module's defaults
-            core_cost = false;
-            start_cost = false;
-        }
-
-        if (!core_cost)
-        {
-            costs.core_cost = default_core_cost;
-        }
-        if (!start_cost)
-        {
-            costs.start_cost = default_start_cost;
-        }
-        return costs;
+        HPX_ASSERT_MSG(tensix_kind_registered,
+            "the Tensix cores are not registered as a kind of executor");
+        return ex::detail::get_executor_chunking_costs("tensix", cores);
     }
 }    // namespace hpx::tensix::experimental::detail
