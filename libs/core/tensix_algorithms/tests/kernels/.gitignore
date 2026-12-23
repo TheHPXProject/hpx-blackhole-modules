@@ -1,0 +1,2 @@
+# the logs that tt-llk's harness writes next to the test
+*.log
