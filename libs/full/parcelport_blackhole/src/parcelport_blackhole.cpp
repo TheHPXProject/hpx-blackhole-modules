@@ -102,6 +102,8 @@ struct hpx::traits::plugin_config_data<
             // Anything else is the prefix of files used instead, for testing.
             "device = ${HPX_PARCELPORT_BLACKHOLE_DEVICE:}\n"
             "checksum = 1\n"
+            // 1: the blocks through their uncached aliases, on all nodes
+            "uncached = ${HPX_PARCELPORT_BLACKHOLE_UNCACHED:0}\n"
             // all nodes compare their settings when they start
             "uniform_check = 1\n"
             "worker_progress = 1\n"

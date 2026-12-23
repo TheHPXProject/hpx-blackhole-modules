@@ -73,6 +73,13 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
      * ``1``
      * Whether to check the data that arrives. It has to be the same on all
        nodes.
+   * * ``uncached``
+     * ``${HPX_PARCELPORT_BLACKHOLE_UNCACHED:0}``
+     * Whether to reach the blocks through their uncached aliases, which
+       ``/dev/bh-nodes`` offers from offset 4 * 16 MB on and the windows 28 to
+       31, instead of their own addresses, whose accesses go through the L3
+       cache of the node that owns the block. It has to be the same on all
+       nodes.
    * * ``uniform_check``
      * ``1``
      * Whether the nodes compare their settings when they start.

@@ -54,4 +54,15 @@ if(HPX_WITH_PARCELPORT_TCP)
     ARGS ${files} --hpx:ini=hpx.parcel.blackhole.sendimm=0
          --hpx:ini=hpx.parcel.blackhole.checksum=0
   )
+
+  # the setting of the uncached aliases, which the files don't have
+  add_hpx_unit_test(
+    "modules.parcelport_blackhole" blackhole_remote_actions_uncached
+    EXECUTABLE blackhole_remote_actions
+    PSEUDO_DEPS_NAME blackhole_remote_actions
+    LOCALITIES 2
+    THREADS_PER_LOCALITY 2
+    PARCELPORTS tcp
+    ARGS ${files} --hpx:ini=hpx.parcel.blackhole.uncached=1
+  )
 endif()

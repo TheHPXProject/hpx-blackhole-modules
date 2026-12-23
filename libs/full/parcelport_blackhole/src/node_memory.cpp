@@ -8,6 +8,7 @@
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
 #include <hpx/modules/errors.hpp>
+#include <hpx/modules/format.hpp>
 #include <hpx/modules/runtime_configuration.hpp>
 #include <hpx/modules/type_support.hpp>
 #include <hpx/modules/util.hpp>
@@ -56,9 +57,16 @@ namespace hpx::parcelset::policies::blackhole {
         } constexpr tiles[] = {{3, 0x40012ea00000}, {9, 0x40012ea00000},
             {5, 0x4000aea00000}, {7, 0x40012ea00000}};
 
+        // The same memory without caches is this much lower: its uncached
+        // alias. Through the block's own address, accesses go through the L3
+        // cache of the node that owns it, also those over the network.
+        constexpr std::uint64_t uncached_alias = 0x400000000000;
+
         // A window maps 128 GB of the address space of another tile into that
-        // of this one, uncached.
+        // of this one, uncached: 24 to 27 for the blocks, 28 to 31 for their
+        // aliases (as bh_nodes sets them up).
         constexpr std::size_t first_window = 24;
+        constexpr std::size_t first_alias_window = 28;
         constexpr int window_shift = 37;
         constexpr std::uint64_t windows = 0x80430000000;
         constexpr std::uint64_t window_config = 0x2ff00000;
@@ -78,9 +86,24 @@ namespace hpx::parcelset::policies::blackhole {
         // The settings that all nodes have to agree on. A node that hasn't
         // written them, or a program of another version, gives another value.
         constexpr std::uint64_t settings_tag = 0x5e7700000000;
-        constexpr std::uint64_t settings_value(bool checksum) noexcept
+        constexpr std::uint64_t checksum_bit = 1;
+        constexpr std::uint64_t uncached_bit = 2;
+        constexpr std::uint64_t settings_value(
+            bool checksum, bool uncached) noexcept
         {
-            return settings_tag | (checksum ? 1 : 0);
+            return settings_tag | (checksum ? checksum_bit : 0) |
+                (uncached ? uncached_bit : 0);
+        }
+
+        // for a message: the settings as they are in the configuration
+        std::string settings_text(std::uint64_t const value)
+        {
+            if ((value & ~(checksum_bit | uncached_bit)) != settings_tag)
+                return "unknown";
+            return hpx::util::format("hpx.parcel.blackhole.checksum={}, "
+                                     "hpx.parcel.blackhole.uncached={}",
+                (value & checksum_bit) != 0 ? 1 : 0,
+                (value & uncached_bit) != 0 ? 1 : 0);
         }
 
         // the first 64 bytes, plus the node: it has reserved the block
@@ -117,12 +140,13 @@ namespace hpx::parcelset::policies::blackhole {
                 std::strerror(errno));
         }
 
-        unsigned char* map(int fd, std::size_t size, std::uint64_t address)
+        unsigned char* map(int fd, std::size_t size, std::uint64_t address,
+            char const* what = "can't map the memory of a node")
         {
             void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED,
                 fd, static_cast<off_t>(address));
             if (p == MAP_FAILED)
-                fail("can't map the memory of a node");
+                fail(what);
             return static_cast<unsigned char*>(p);
         }
 
@@ -197,9 +221,13 @@ namespace hpx::parcelset::policies::blackhole {
             return;    // called twice
 
         rank_ = setting("rank");
-        settings_ =
-            settings_value(hpx::util::get_entry_as<int>(
-                               cfg, "hpx.parcel.blackhole.checksum", 1) != 0);
+        // The blocks through their uncached aliases: all nodes have to use
+        // the same way, as the L2CPU's documentation advises against mixing
+        // them.
+        bool const uncached = setting("uncached") != 0;
+        settings_ = settings_value(hpx::util::get_entry_as<int>(cfg,
+                                       "hpx.parcel.blackhole.checksum", 1) != 0,
+            uncached);
         uniform_check_ = hpx::util::get_entry_as<int>(
                              cfg, "hpx.parcel.blackhole.uniform_check", 1) != 0;
         // The driver for the memory that the nodes share, if it is loaded. It
@@ -260,8 +288,15 @@ namespace hpx::parcelset::policies::blackhole {
                     "blackhole::node_memory", "this is node {}, not {}", number,
                     rank_);
             }
+            // the aliases follow the blocks of the four nodes
+            std::size_t const first = uncached ? std::size(tiles) : 0;
             for (std::size_t node = 0; node != nodes; ++node)
-                blocks[node] = map(own, size, node * size);
+            {
+                blocks[node] = map(own, size, (first + node) * size,
+                    uncached ? "can't map the uncached alias of the memory of "
+                               "a node (is bh_nodes too old?)" :
+                               "can't map the memory of a node");
+            }
         }
         else
         {
@@ -271,10 +306,12 @@ namespace hpx::parcelset::policies::blackhole {
                 static_cast<std::uint32_t volatile*>(registers);
             for (std::size_t node = 0; node != nodes; ++node)
             {
-                std::uint64_t address = tiles[node].address;
+                std::uint64_t address =
+                    tiles[node].address - (uncached ? uncached_alias : 0);
                 if (node != rank_)
                 {
-                    std::size_t const window = first_window + node;
+                    std::size_t const window =
+                        (uncached ? first_alias_window : first_window) + node;
                     auto* const c = config + large_window_config + 3 * window;
                     c[0] = static_cast<std::uint32_t>(address >> window_shift);
                     c[1] = 8 | tiles[node].y << 6;    // not posted
@@ -355,12 +392,9 @@ namespace hpx::parcelset::policies::blackhole {
                 HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
                     "blackhole::node_memory::connect",
                     "the settings of node {} differ from those of node {}: "
-                    "hpx.parcel.blackhole.checksum={} (node {}: {}); all "
-                    "nodes must use the same value",
-                    rank_, node, settings_ & 1, node,
-                    (theirs & ~std::uint64_t(1)) == settings_tag ?
-                        std::to_string(theirs & 1) :
-                        std::string("unknown"));
+                    "{} (node {}: {}); all nodes must use the same values",
+                    rank_, node, settings_text(settings_), node,
+                    settings_text(theirs));
             }
         }
 
