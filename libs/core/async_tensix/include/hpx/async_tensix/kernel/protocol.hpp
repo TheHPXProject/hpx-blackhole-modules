@@ -90,6 +90,19 @@ namespace hpx::tensix::experimental {
     };
     static_assert(sizeof(command) == 64);
 
+    /// Where the Tensix core reports the end of its commands, besides
+    /// mailbox::completed: a word in the memory of another tile, which the
+    /// application can read faster than the mailbox. The core writes the value
+    /// of mailbox::completed there after it, with the 64-bit address high:low
+    /// at the tile position (x | y << 6), or nowhere if position is 0. The
+    /// environment of serve_commands decides what the three words mean.
+    struct completion_report
+    {
+        std::uint32_t position;
+        std::uint32_t low;
+        std::uint32_t high;
+    };
+
     /// A ring of commands. The application writes 'submitted' after the
     /// commands, the Tensix core writes 'completed' after the results.
     struct mailbox
@@ -97,9 +110,10 @@ namespace hpx::tensix::experimental {
         static constexpr std::uint32_t slots = 16;
         static constexpr std::uint32_t ready = 0x48505821;
 
-        // written by the application
+        // written by the application, 'report' before the program starts
         std::uint32_t submitted;
-        std::uint32_t unused0[15];
+        completion_report report;
+        std::uint32_t unused0[12];
 
         // written by the Tensix core
         std::uint32_t started;      // 'ready' once the program runs
@@ -156,6 +170,14 @@ namespace hpx::tensix::experimental {
         }
     }    // namespace detail
     static_assert(mailbox_address + sizeof(mailbox) <= buffer_address);
+
+    /// The 64 bytes from which the program sends its completion reports: the
+    /// network takes a word for a node (an L2CPU) from the same place within
+    /// 64 bytes as its target.
+    inline constexpr std::uint32_t report_source_address =
+        mailbox_address + sizeof(mailbox);
+    static_assert(report_source_address % 64 == 0 &&
+        report_source_address + 64 <= buffer_address);
     static_assert(buffer_address + buffer_size <= data_address);
 
     ///////////////////////////////////////////////////////////////////////////
