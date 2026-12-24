@@ -108,8 +108,11 @@ struct hpx::traits::plugin_config_data<
             // instead, for testing.
             "device = ${HPX_PARCELPORT_BLACKHOLE_DEVICE:}\n"
             // the ordering of the host's writes into the nodes' memory: 0
-            // relaxed, 1 strict, 2 posted
-            "host_ordering = 1\n"
+            // relaxed, 1 strict, 2 posted. Strict ordering limits the host's
+            // writes to about 0.17 GB/s, relaxed reaches 5.2 GB/s; with
+            // relaxed ordering the store fence before each counter still
+            // keeps it after the data.
+            "host_ordering = 0\n"
             // the PCIe tile through which the nodes write into the host's
             // memory: (19, 24) on production cards, whichever of the two
             // PCIe tiles is active

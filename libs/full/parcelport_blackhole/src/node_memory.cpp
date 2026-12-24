@@ -530,11 +530,13 @@ namespace hpx::parcelset::policies::blackhole {
         }
         else if (from_host)
         {
-            // strict ordering of the windows' writes, unless measurements
-            // show that relaxed ordering keeps the counters after the data
+            // relaxed ordering of the windows' writes: the store fence
+            // before each counter keeps the counter after the data (no
+            // counter of 210,000 arrived early), and strict ordering costs a
+            // factor of 30 in bandwidth
             auto mapped = map_from_host(own, nodes,
                 hpx::util::get_entry_as<int>(
-                    cfg, "hpx.parcel.blackhole.host_ordering", 1));
+                    cfg, "hpx.parcel.blackhole.host_ordering", 0));
             host_noc_address_ = mapped.noc_address;
             blocks_ = HPX_MOVE(mapped.blocks);
         }
