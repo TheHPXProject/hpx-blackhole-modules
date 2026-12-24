@@ -10,6 +10,7 @@
 #include <hpx/async_tensix/tensix_core.hpp>
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/execution_base.hpp>
+#include <hpx/modules/functional.hpp>
 #include <hpx/modules/futures.hpp>
 #include <hpx/modules/lock_registration.hpp>
 #include <hpx/modules/runtime_local.hpp>
@@ -95,11 +96,14 @@ namespace hpx::tensix::experimental {
             bool poll_some(std::vector<tensix_core::finished>& done)
             {
                 pollers.fetch_add(1, std::memory_order_seq_cst);
-                if (changing.load(std::memory_order_seq_cst))
-                {
+
+                // released on every exit, also when reading a core throws
+                auto const release = hpx::experimental::scope_exit([this] {
                     pollers.fetch_sub(1, std::memory_order_seq_cst);
+                });
+
+                if (changing.load(std::memory_order_seq_cst))
                     return false;
-                }
 
                 std::size_t const size = cores.size();
                 if (size != 0)
@@ -111,7 +115,6 @@ namespace hpx::tensix::experimental {
                         cores[(first + i) % size]->poll(done);
                 }
 
-                pollers.fetch_sub(1, std::memory_order_seq_cst);
                 return true;
             }
 
@@ -134,6 +137,12 @@ namespace hpx::tensix::experimental {
                 // which holds mtx. No worker takes mtx, and a thread that
                 // waits for it in add, remove or get_local_targets yields.
                 changing.store(true, std::memory_order_seq_cst);
+
+                // polling resumes also when the change throws
+                auto const reset = hpx::experimental::scope_exit([this] {
+                    changing.store(false, std::memory_order_seq_cst);
+                });
+
                 [[maybe_unused]] hpx::util::ignore_while_checking il(&l);
                 hpx::util::yield_while<false>(
                     [&] {
@@ -141,7 +150,6 @@ namespace hpx::tensix::experimental {
                     },
                     "tensix core_registry::change");
                 f();
-                changing.store(false, std::memory_order_seq_cst);
             }
 
             void add(tensix_core* core);
