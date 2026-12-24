@@ -356,26 +356,6 @@ namespace hpx::parcelset::policies::blackhole {
             }
         }
 
-        // The host's block on a node with the driver bh_nodes, which points
-        // its window at the block.
-        unsigned char* map_host_with_driver(
-            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
-        {
-            check_host_address(address);
-            bh_nodes_host host{address, node_memory::host_size, x, y};
-            if (::ioctl(own, bh_nodes_set_host, &host) != 0)
-            {
-                // The window reaches more of the host's memory than this
-                // block, so the module lets only root set it.
-                fail(errno == EPERM ?
-                        "pointing the window of bh_nodes at the host's block "
-                        "needs root (CAP_SYS_RAWIO)" :
-                        "can't point the window of bh_nodes at the host's "
-                        "block (a version of the module without it?)");
-            }
-            return map(own, node_memory::host_size, host_offset);
-        }
-
         // The host's block on a node with /dev/mem: point the window at it.
         unsigned char* map_host_with_dev_mem(
             int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
@@ -393,6 +373,47 @@ namespace hpx::parcelset::policies::blackhole {
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
             ::munmap(registers, node_memory::control_size);
             return map(own, node_memory::host_size, where);
+        }
+
+        // The host's block on a node with the driver bh_nodes, which points
+        // its window at the block.
+        unsigned char* map_host_with_driver(
+            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
+        {
+            check_host_address(address);
+            bh_nodes_host host{address, node_memory::host_size, x, y};
+            if (::ioctl(own, bh_nodes_set_host, &host) != 0)
+            {
+                // The window reaches more of the host's memory than this
+                // block, so the module lets only root set it.
+                if (errno == EPERM)
+                {
+                    fail("pointing the window of bh_nodes at the host's "
+                         "block needs root (CAP_SYS_RAWIO)");
+                }
+                if (errno != ENOTTY)
+                {
+                    fail("can't point the window of bh_nodes at the host's "
+                         "block");
+                }
+
+                // A version of bh_nodes without the host's window (before
+                // BH_NODES_SET_HOST): set the window through /dev/mem
+                // instead, which needs root as the ioctl does. The nodes'
+                // blocks stay mapped through the module.
+                int const mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+                if (mem < 0)
+                {
+                    fail("this version of bh_nodes can't point a window at "
+                         "the host's block, and /dev/mem, which can, needs "
+                         "root");
+                }
+                unsigned char* const block =
+                    map_host_with_dev_mem(mem, address, x, y);
+                ::close(mem);    // the mapping stays
+                return block;
+            }
+            return map(own, node_memory::host_size, host_offset);
         }
 
         // On the host, with the card's device open (own): the nodes' blocks
