@@ -6,7 +6,7 @@
 
 // A parcel whose arguments need no preprocessing pass of the archive
 // (hpx::traits::needs_preprocessing) is encoded once and sent right away by
-// the Blackhole parcelport, without the setting hpx.parcel.fast_path. Arguments
+// the Blackhole parcelport, with hpx.parcel.fast_path at its default. Arguments
 // that don't say so keep the preprocessing pass. This sends 20 single parcels
 // of each kind to another locality and counts the saves of their arguments:
 // those of the first kind skip the pass unless their destination is busy,

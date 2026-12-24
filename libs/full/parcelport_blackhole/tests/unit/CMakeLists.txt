@@ -55,14 +55,14 @@ if(HPX_WITH_PARCELPORT_TCP)
          --hpx:ini=hpx.parcel.blackhole.checksum=0
   )
 
-  # parcels that need no preprocessing take the fast path without the setting
-  # hpx.parcel.fast_path
+  # parcels that need no preprocessing take the fast path with the setting
+  # hpx.parcel.fast_path at its default (-1)
   add_hpx_unit_test(
     "modules.parcelport_blackhole" blackhole_fast_path
     LOCALITIES 2
     THREADS_PER_LOCALITY 2
     PARCELPORTS tcp
     ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_fast_path"
-         --hpx:ini=hpx.parcel.fast_path!=0
+         --hpx:ini=hpx.parcel.fast_path!=-1
   )
 endif()
