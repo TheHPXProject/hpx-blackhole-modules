@@ -376,27 +376,38 @@ namespace hpx::tensix::experimental {
             hpx::execution_base::this_thread::yield("tensix_core::submit");
         }
 
-        // The commands of all cores, one wait for each type of memory until
-        // they have arrived, then the counters and one more wait (see
-        // publish). Nothing between the first post and the last order may
-        // suspend the thread, as order waits only for the writes of the CPU
-        // core it runs on.
+        // The commands of all cores, then one wait for each type of memory
+        // until they have arrived. Each counter has to arrive before the lock
+        // of its core is released (see publish), so each core is released
+        // after its counter and one more wait, in turn, instead of all of
+        // them after the last counter: the workers that poll can collect a
+        // core's commands while the counters of the others are still being
+        // written. A core without staged commands is released at once.
+        // Nothing between the first post and the last order may suspend the
+        // thread, as order waits only for the writes of the CPU core it runs
+        // on.
         std::vector<std::pair<batch*, std::exception_ptr>> failed;
-        std::vector<tensix_core*> staged;
-        std::for_each(batches.begin(), batches.end(), [&](batch& b) {
-            if (b.core->error_)
-            {
-                failed.emplace_back(&b, b.core->error_);
-                return;
-            }
-            b.core->accept(HPX_MOVE(b.invocations));
-            if (b.core->stage())
-                staged.push_back(b.core);
-        });
+        std::vector<std::pair<tensix_core*, std::unique_lock<hpx::spinlock>*>>
+            staged;
+        std::for_each(batches.begin(), batches.end(),
+            [&, lock = locks.begin()](batch& b) mutable {
+                std::unique_lock<hpx::spinlock>& l = *lock++;
+                if (b.core->error_)
+                {
+                    failed.emplace_back(&b, b.core->error_);
+                    l.unlock();
+                    return;
+                }
+                b.core->accept(HPX_MOVE(b.invocations));
+                if (b.core->stage())
+                    staged.emplace_back(b.core, &l);
+                else
+                    l.unlock();
+            });
         // one memory of each type
         std::vector<device_memory*> types;
-        std::for_each(staged.begin(), staged.end(), [&](tensix_core* core) {
-            device_memory& memory = *core->memory_;
+        std::for_each(staged.begin(), staged.end(), [&](auto const& s) {
+            device_memory& memory = *s.first->memory_;
             if (std::none_of(types.begin(), types.end(),
                     [&](device_memory const* other) {
                         return typeid(*other) == typeid(memory);
@@ -410,9 +421,11 @@ namespace hpx::tensix::experimental {
                 [](device_memory* memory) { memory->order(); });
         };
         order();
-        std::for_each(staged.begin(), staged.end(),
-            [](tensix_core* core) { core->publish(); });
-        order();
+        std::for_each(staged.begin(), staged.end(), [&](auto const& s) {
+            s.first->publish();
+            order();
+            s.second->unlock();
+        });
 
         locks.clear();
 
