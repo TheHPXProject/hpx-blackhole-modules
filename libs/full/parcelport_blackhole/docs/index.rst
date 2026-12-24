@@ -70,9 +70,10 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
        if it exists, otherwise the second one. Anything else is the prefix of
        files to use instead, see below.
    * * ``checksum``
-     * ``1``
+     * ``${HPX_PARCELPORT_BLACKHOLE_CHECKSUM:1}``
      * Whether to check the data that arrives. It has to be the same on all
-       nodes.
+       nodes. Turn it off for measurements only: the checksum is what notices
+       a page that was damaged or didn't arrive completely.
    * * ``uniform_check``
      * ``1``
      * Whether the nodes compare their settings when they start.
