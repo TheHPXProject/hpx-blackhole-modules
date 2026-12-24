@@ -76,6 +76,18 @@
 #include "llk_pack_common.h"
 #endif
 
+// Where the program keeps the tile of the lane indices (0 to 1023, in the order
+// of memory, written once when it starts), and the tile through which a store
+// of part of a tile goes (see store_n). Programs of async_tensix check that
+// these are the addresses of its protocol (lane_index_address,
+// partial_tile_address).
+#if !defined(TENSIX_SIMD_LANE_INDEX_ADDRESS)
+#define TENSIX_SIMD_LANE_INDEX_ADDRESS 0xB000
+#endif
+#if !defined(TENSIX_SIMD_PARTIAL_TILE_ADDRESS)
+#define TENSIX_SIMD_PARTIAL_TILE_ADDRESS 0xC000
+#endif
+
 // the tile size argument of the packer's configuration: 0.84.0's tests give
 // 16 * 16, 0.85.0-rc1's datacopy test 16 * 16 * 4
 #if !defined(TENSIX_SIMD_PACK_TILE_SIZE)
@@ -145,13 +157,34 @@ namespace tensix::experimental::backend {
         _llk_math_dest_section_done_<dst_sync, true>();
 #elif defined(LLK_TRISC_PACK)
         _llk_packer_wait_for_math_done_();
+        detail::pending_store const* partial = nullptr;
         for (std::uint32_t i = 0; i != detail::allocator.num_pending; ++i)
         {
             auto const& p = detail::allocator.pending[i];
-            _llk_pack_<dst_sync, true, PackMode::Default>(p.slot,
-                L1_ADDRESS(reinterpret_cast<std::uintptr_t>(p.address)));
+            std::uintptr_t address =
+                reinterpret_cast<std::uintptr_t>(p.address);
+            if (p.count != 0)
+            {
+                partial = &p;
+                address = TENSIX_SIMD_PARTIAL_TILE_ADDRESS;
+            }
+            _llk_pack_<dst_sync, true, PackMode::Default>(
+                p.slot, L1_ADDRESS(address));
         }
         _llk_pack_dest_section_done_<dst_sync, true>();
+
+        // part of a tile: once the packer has written the whole one, its first
+        // elements are copied
+        if (partial != nullptr)
+        {
+            ckernel::tensix_sync();
+            ckernel::invalidate_data_cache();
+            auto const* const from =
+                reinterpret_cast<std::uint32_t const volatile*>(
+                    TENSIX_SIMD_PARTIAL_TILE_ADDRESS);
+            std::copy_n(from, partial->count,
+                static_cast<std::uint32_t volatile*>(partial->address));
+        }
 #endif
         detail::close_section();
     }
@@ -180,9 +213,43 @@ namespace tensix::experimental::backend {
 
     inline void iota(std::uint32_t s) noexcept
     {
-        // a constant tile of the lane indices, prepared in L1 by the loader
-        // (placeholder address)
-        load(s, reinterpret_cast<float const*>(0x17000));
+        // the constant tile of the lane indices, which the program writes
+        load(s, reinterpret_cast<float const*>(TENSIX_SIMD_LANE_INDEX_ADDRESS));
+    }
+
+    // The bits of float(i), without the conversion of the soft float: i is
+    // below 2^24, so it is exact
+    constexpr std::uint32_t float_bits_of(std::uint32_t i) noexcept
+    {
+        if (i == 0)
+            return 0;
+        std::uint32_t const e = std::bit_width(i) - 1;
+        return ((127 + e) << 23) | ((i << (23 - e)) & 0x7fffff);
+    }
+    static_assert(float_bits_of(1) == 0x3f800000);
+    static_assert(float_bits_of(3) == 0x40400000);
+    static_assert(float_bits_of(1023) == 0x447fc000);
+
+    // The tile that iota loads, written once by the program before its first
+    // job (on one of the compute processors, the one that unpacks)
+    inline void write_lane_indices() noexcept
+    {
+        auto* const lanes = reinterpret_cast<std::uint32_t volatile*>(
+            TENSIX_SIMD_LANE_INDEX_ADDRESS);
+        std::uint32_t i = 0;
+        std::generate_n(lanes, 1024, [&i] { return float_bits_of(i++); });
+        // the last write has arrived when it can be read back
+        ckernel::store_blocking(lanes + 1023, float_bits_of(1023));
+    }
+
+    // The first n elements: the unpacker takes a whole tile, so the other
+    // lanes have what follows them in L1, which must be memory of the core
+    // (always, for the elements of the application: the programs of the
+    // compute processors lie behind them).
+    inline void load_n(std::uint32_t s, float const* p,
+        [[maybe_unused]] std::size_t n) noexcept
+    {
+        load(s, p);
     }
 
     inline void store(std::uint32_t s, float* p) noexcept
@@ -190,6 +257,12 @@ namespace tensix::experimental::backend {
         // all three record it, so that the slot isn't reused before the
         // packer has taken it; only TRISC2 packs at the end of the section
         detail::add_store(s, p);
+    }
+
+    // the first n elements, see close_section
+    inline void store_n(std::uint32_t s, float* p, std::size_t n) noexcept
+    {
+        detail::add_store(s, p, static_cast<std::uint32_t>(n));
     }
 
     inline void scalar_store(

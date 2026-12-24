@@ -134,6 +134,18 @@ namespace hpx::tensix::experimental {
     };
     static_assert(compute_job_address + sizeof(compute_job) <= data_address);
 
+    /// Two tiles (1024 floats) of the compute processors, only if there are
+    /// programs for them: the lane indices that the program writes when it
+    /// starts, and the tile through which the packer stores part of a tile
+    /// (see tensix_execution/datapar/detail/device.hpp).
+    inline constexpr std::uint32_t tile_bytes = 1024 * 4;
+    inline constexpr std::uint32_t lane_index_address = 0xB000;
+    inline constexpr std::uint32_t partial_tile_address =
+        lane_index_address + tile_bytes;
+    static_assert(
+        compute_job_address + sizeof(compute_job) <= lane_index_address);
+    static_assert(partial_tile_address + tile_bytes <= data_address);
+
     // The value of mailbox::completed: the number of commands, modulo 2^31, and
     // in the lowest bit whether any of them has failed so far. The application
     // only has to read the status of the commands if that is set.

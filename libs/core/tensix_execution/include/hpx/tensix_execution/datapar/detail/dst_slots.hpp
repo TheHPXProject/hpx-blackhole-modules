@@ -36,10 +36,13 @@ namespace tensix::experimental::detail {
     inline constexpr std::uint32_t invalid_slot = 0xff;
     inline constexpr std::uint32_t max_pending = 2 * dst_slots;
 
+    // count: the number of elements to store, 0 for the whole tile (see
+    // add_store)
     struct pending_store
     {
         std::uint32_t slot;
         void* address;
+        std::uint32_t count;
     };
 
     struct dst_slot_allocator
@@ -50,6 +53,7 @@ namespace tensix::experimental::detail {
         std::uint32_t num_pending = 0;
         std::uint32_t max_live = 0;    // statistics, for the tests
         std::uint32_t sections = 0;
+        bool partial_pending = false;    // a store of part of a tile
         pending_store pending[max_pending] = {};
     };
 
@@ -81,14 +85,22 @@ namespace tensix::experimental::detail {
         return --allocator.live == 0;
     }
 
-    inline void add_store(std::uint32_t s, void* p) noexcept
+    // A store of the first count elements of the slot (all of them for 0).
+    // On the device the packer writes a whole tile, so a store of fewer goes
+    // through a tile in L1 for that, of which there is one: at most one such
+    // store in a section.
+    inline void add_store(
+        std::uint32_t s, void* p, std::uint32_t count = 0) noexcept
     {
         // a second store of the same slot in a section replaces nothing: both
         // are done
         if (allocator.num_pending == max_pending)
             __builtin_trap();
-        allocator.pending[allocator.num_pending++] = pending_store{s, p};
+        if (count != 0 && allocator.partial_pending)
+            __builtin_trap();
+        allocator.pending[allocator.num_pending++] = pending_store{s, p, count};
         allocator.stored_mask |= 1u << s;
+        allocator.partial_pending = allocator.partial_pending || count != 0;
     }
 
     inline void close_section() noexcept
@@ -96,6 +108,7 @@ namespace tensix::experimental::detail {
         allocator.free_mask = (1u << dst_slots) - 1;
         allocator.stored_mask = 0;
         allocator.num_pending = 0;
+        allocator.partial_pending = false;
         ++allocator.sections;
     }
 }    // namespace tensix::experimental::detail
