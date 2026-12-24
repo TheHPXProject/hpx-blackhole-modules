@@ -25,7 +25,7 @@
 namespace hpx::parcelset::policies::blackhole {
 
     // What mailbox::mailbox_array needs: plain writes into the memory of the
-    // other node, see node_memory.
+    // other peer, a node or the host, see node_memory.
     class mailbox_transport
     {
     public:
@@ -43,7 +43,8 @@ namespace hpx::parcelset::policies::blackhole {
 
         unsigned char* allocate(mailbox::mailbox_layout const& layout)
         {
-            HPX_ASSERT(layout.bytes() <= node_memory::size);
+            // every peer's mailboxes are at the same place in its block
+            HPX_ASSERT(layout.bytes() <= node_memory::smallest_block());
             node_memory::connect();
             return base_ = node_memory::block(layout.my_pe);
         }
@@ -127,7 +128,7 @@ namespace hpx::parcelset::policies::blackhole {
         {
             static int size() noexcept
             {
-                return num_nodes();
+                return num_peers();
             }
         };
         using mailbox_type = mailbox::mailbox_array<mailbox_transport>;

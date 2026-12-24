@@ -16,7 +16,9 @@ set(parcelport_blackhole_headers
     hpx/parcelport_blackhole/node_memory.hpp
 )
 
-set(parcelport_blackhole_sources node_memory.cpp parcelport_blackhole.cpp)
+set(parcelport_blackhole_sources host_card.cpp node_memory.cpp
+                                 parcelport_blackhole.cpp
+)
 
 include(HPX_AddModule)
 add_hpx_module(

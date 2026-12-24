@@ -24,15 +24,27 @@ namespace hpx::parcelset::policies::blackhole {
     // caches of the node that owns the memory, so it can poll there. Reading
     // the memory of another node is slow.
     //
+    // The host can take part as well, as a peer after the nodes
+    // (hpx.parcel.blackhole.host). Its block is in its own memory, which the
+    // nodes write to through the PCIe tile of the chip, and it writes to the
+    // blocks of the nodes through windows of the card (TLB windows).
+    //
     // The memory isn't cleared when a program ends.
     class HPX_EXPORT node_memory
     {
     public:
+        // the block of a node
         static constexpr std::size_t size = std::size_t(16) << 20;
+        // The block of the host. Its memory has to be contiguous for the card,
+        // and the driver of the card allocates at most 4 MB at once without
+        // reserved memory (CMA). That is enough for the mailboxes of up to
+        // seven peers.
+        static constexpr std::size_t host_size = std::size_t(4) << 20;
         // used by connect() and barrier(), at the beginning of the block
         static constexpr std::size_t control_size = 4096;
 
-        // Map the memory of all nodes, if hpx.parcel.blackhole.nodes > 1.
+        // Map the memory of all peers, if hpx.parcel.blackhole.nodes plus
+        // hpx.parcel.blackhole.host > 1.
         static void init(util::runtime_configuration& cfg);
 
         static bool enabled() noexcept
@@ -43,9 +55,30 @@ namespace hpx::parcelset::policies::blackhole {
         {
             return static_cast<int>(rank_);
         }
-        static int num_nodes() noexcept
+        // the nodes and the host, if it takes part
+        static int num_peers() noexcept
         {
             return static_cast<int>(blocks_.size());
+        }
+        // whether a peer is the host
+        static bool is_host(std::size_t peer) noexcept
+        {
+            return peer >= nodes_;
+        }
+        static std::size_t block_size(std::size_t peer) noexcept
+        {
+            return is_host(peer) ? host_size : size;
+        }
+        // the smallest block, which all mailboxes have to fit into
+        static std::size_t smallest_block() noexcept
+        {
+            return blocks_.size() > nodes_ ? host_size : size;
+        }
+        // Where the nodes reach the block of the host on the network of the
+        // chip, 0 if this isn't the host or there is no card.
+        static std::uint64_t host_noc_address() noexcept
+        {
+            return host_noc_address_;
         }
         static std::string get_processor_name();
 
@@ -63,6 +96,9 @@ namespace hpx::parcelset::policies::blackhole {
 
     private:
         static std::size_t rank_;
+        // the number of nodes on the card that take part, the first peers
+        static std::size_t nodes_;
+        static std::uint64_t host_noc_address_;
         static std::vector<unsigned char*> blocks_;
         static std::vector<std::uint64_t> tokens_;
         static std::uint64_t barriers_;

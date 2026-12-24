@@ -43,6 +43,16 @@ if(HPX_WITH_PARCELPORT_TCP)
     ARGS ${files}
   )
 
+  # four nodes and the host, the fifth peer
+  add_hpx_unit_test(
+    "modules.parcelport_blackhole" blackhole_remote_actions_host
+    EXECUTABLE blackhole_remote_actions
+    PSEUDO_DEPS_NAME blackhole_remote_actions
+    LOCALITIES 5
+    PARCELPORTS tcp
+    ARGS ${files}_host --host-peer
+  )
+
   # all parcels are queued, without checksums
   add_hpx_unit_test(
     "modules.parcelport_blackhole" blackhole_remote_actions_queued
