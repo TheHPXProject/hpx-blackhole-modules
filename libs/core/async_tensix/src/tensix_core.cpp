@@ -254,6 +254,22 @@ namespace hpx::tensix::experimental {
     {
         std::uint32_t const zeros[sizeof(mailbox) / 4] = {};
         memory_->write(mailbox_address, zeros, std::size(zeros));
+
+        // The core reports the end of its commands to a word that is faster
+        // to read than the mailbox, where its memory offers one, unless
+        // hpx.tensix.completion_reports is 0.
+        if (hpx::get_config_entry("hpx.tensix.completion_reports", "1") != "0")
+        {
+            completion_slot const slot = memory_->completion_reports();
+            if (slot.word != nullptr)
+            {
+                std::uint32_t const target[] = {
+                    slot.target.position, slot.target.low, slot.target.high};
+                memory_->write(mailbox_address + offsetof(mailbox, report),
+                    target, std::size(target));
+                report_ = slot.word;
+            }
+        }
         memory_->start();
 
         auto const start = std::chrono::steady_clock::now();
@@ -283,6 +299,18 @@ namespace hpx::tensix::experimental {
         detail::core_registry::get().remove(this);
         if (success)
             memory_->stop();
+    }
+
+    // The value of mailbox::completed, from the core's last report if it
+    // reports, which is faster to read
+    std::uint32_t tensix_core::read_completed()
+    {
+        if (report_ == nullptr)
+            return read_word(offsetof(mailbox, completed));
+
+        std::uint32_t const value = *report_;
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);    // then results
+        return value;
     }
 
     // A word of the mailbox
@@ -364,7 +392,7 @@ namespace hpx::tensix::experimental {
         if (!l.owns_lock() || active_.empty())
             return;
 
-        std::uint32_t const completed = read_word(offsetof(mailbox, completed));
+        std::uint32_t const completed = read_completed();
         std::uint32_t const count =
             detail::completed_since(completed, completed_);
         if (count != 0)

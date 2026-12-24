@@ -20,6 +20,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -370,6 +371,77 @@ void test_timeout()
     HPX_TEST(g.has_exception());
 }
 
+// A core on a thread that counts the reads of mailbox::completed
+struct counting_memory : tensix::device_memory
+{
+    tensix::simulated_memory<test_program<tensix::device_ptr>> memory{
+        test_program<tensix::device_ptr>()};
+    std::size_t completed_reads = 0;
+
+    void write(std::uint32_t address, std::uint32_t const* from,
+        std::size_t n) override
+    {
+        memory.write(address, from, n);
+    }
+    void read(std::uint32_t address, std::uint32_t* to, std::size_t n) override
+    {
+        if (address ==
+            tensix::mailbox_address + offsetof(tensix::mailbox, completed))
+        {
+            ++completed_reads;
+        }
+        memory.read(address, to, n);
+    }
+    void start() override
+    {
+        memory.start();
+    }
+    void stop() override
+    {
+        memory.stop();
+    }
+    std::uint32_t position() const noexcept override
+    {
+        return memory.position();
+    }
+    tensix::completion_slot completion_reports() override
+    {
+        return memory.completion_reports();
+    }
+};
+
+// The end of the commands comes from the completion reports, unless they are
+// switched off, and then from the mailbox.
+void test_completion_reports()
+{
+    auto memory = std::make_unique<counting_memory>();
+    counting_memory const& counts = *memory;
+    std::size_t reads = 0;
+    {
+        tensix::tensix_core core(std::move(memory));
+        tensix::tensix_executor exec(core);
+
+        std::vector<hpx::future<std::uint32_t>> futures;
+        for (std::uint32_t i = 0; i != 2 * tensix::mailbox::slots; ++i)
+            futures.push_back(hpx::async(exec, add, i, 1u));
+        for (std::uint32_t i = 0; i != futures.size(); ++i)
+            HPX_TEST_EQ(futures[i].get(), i + 1);
+
+        // and a failed one
+        auto f = hpx::async(exec, unknown);
+        f.wait();
+        HPX_TEST(f.has_exception());
+        reads = counts.completed_reads;
+    }
+
+    bool const reports =
+        hpx::get_config_entry("hpx.tensix.completion_reports", "1") != "0";
+    if (reports)
+        HPX_TEST_EQ(reads, std::size_t(0));
+    else
+        HPX_TEST_LT(std::size_t(0), reads);
+}
+
 // Without a core, the future has the error.
 void test_no_core()
 {
@@ -397,6 +469,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
     test_unknown_kernel();
     test_timeout();
     test_async();    // polling starts again
+    if (vm["on"].as<std::string>() == "thread")
+        test_completion_reports();
 
     return hpx::local::finalize();
 }

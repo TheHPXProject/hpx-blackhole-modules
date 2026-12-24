@@ -126,6 +126,16 @@ The futures become ready in the same way as those of the module
 :ref:`async_cuda <modules_async_cuda>`: the worker threads of the first thread
 pool poll for the end of the commands between two tasks.
 
+A core on the card reports the end of each command to a word in the memory of
+its node, which the poll reads much faster than the core's own memory: each
+node has a 16 MB block of its memory reserved for the nodes (see the Blackhole
+parcelport), and the core writes to a word for it in the last 64 KB, through
+the block's uncached alias. The reports need that reservation. They are
+switched off with ``--hpx:ini=hpx.tensix.completion_reports!=0`` (the ``!``
+as HPX doesn't know the entry); the poll then reads the core's mailbox. A core
+whose reports don't arrive fails as one that doesn't answer. ``simulated_memory`` reports to a word of the application, and
+``ttsim_memory`` doesn't report.
+
 Kernels on the compute processors
 =================================
 

@@ -46,6 +46,18 @@ namespace hpx::tensix::experimental {
     }    // namespace detail
 
     ///////////////////////////////////////////////////////////////////////////
+    /// \brief Where a Tensix core reports the end of its commands, see
+    ///        completion_report.
+    HPX_CXX_CORE_EXPORT struct completion_slot
+    {
+        /// for the program on the core
+        completion_report target = {};
+
+        /// where the reports appear in this process, nullptr without reports
+        std::uint32_t const volatile* word = nullptr;
+    };
+
+    ///////////////////////////////////////////////////////////////////////////
     /// \brief The memory of a Tensix core, and a way to start its program.
     HPX_CXX_CORE_EXPORT struct HPX_CORE_EXPORT device_memory
     {
@@ -80,6 +92,11 @@ namespace hpx::tensix::experimental {
         /// Where the other Tensix cores find this one, see halo_copies. Only
         /// those whose memory has the same type can reach it.
         virtual std::uint32_t position() const noexcept = 0;
+
+        /// Where the core can report the end of its commands, for a word that
+        /// is faster to read than the mailbox. The word is 0 until the first
+        /// report. Called before start(); by default there are no reports.
+        virtual completion_slot completion_reports();
     };
 
     ///////////////////////////////////////////////////////////////////////////
@@ -122,6 +139,12 @@ namespace hpx::tensix::experimental {
         void stop() override;
         std::uint32_t data_end() const noexcept override;
         std::uint32_t position() const noexcept override;
+
+        /// A word in the last 64 KB of the node's block of memory (see the
+        /// Blackhole parcelport), which the core writes through the block's
+        /// uncached alias. None unless the block is reserved for the nodes
+        /// as the parcelport expects.
+        completion_slot completion_reports() override;
 
     private:
         struct data;
@@ -239,6 +262,18 @@ namespace hpx::tensix::experimental {
             return position_;
         }
 
+        // The thread writes its reports to a word of this object, whose
+        // address it gets in place of a target on the network.
+        completion_slot completion_reports() override
+        {
+            report_ = 0;
+            auto const address = reinterpret_cast<std::uintptr_t>(&report_);
+            return {{1, static_cast<std::uint32_t>(address),
+                        static_cast<std::uint32_t>(
+                            static_cast<std::uint64_t>(address) >> 32)},
+                &report_};
+        }
+
     private:
         std::uint32_t volatile* at(std::uint32_t const address)
         {
@@ -277,11 +312,23 @@ namespace hpx::tensix::experimental {
                     detail::find_simulated_core(position) +
                         to / sizeof(std::uint32_t));
             }
+
+            static void begin_reports() noexcept {}
+            static void report(
+                completion_report const& to, std::uint32_t const value) noexcept
+            {
+                *reinterpret_cast<std::uint32_t volatile*>(
+                    static_cast<std::uintptr_t>(
+                        static_cast<std::uint64_t>(to.high) << 32 | to.low)) =
+                    value;
+            }
+            static void wait_for_report() noexcept {}
         };
 
         Handler handler_;
         std::vector<std::uint32_t> words_;
         std::uint32_t position_;
+        std::uint32_t volatile report_ = 0;
         std::thread thread_;
     };
 }    // namespace hpx::tensix::experimental
