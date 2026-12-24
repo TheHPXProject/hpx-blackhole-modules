@@ -8,9 +8,9 @@
 #pragma once
 
 #include <hpx/config.hpp>
-#include <hpx/assert.hpp>
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/modules/errors.hpp>
 #include <hpx/modules/parcelport_mailbox.hpp>
 #include <hpx/modules/type_support.hpp>
 #include <hpx/parcelport_blackhole/device_memcpy.hpp>
@@ -32,6 +32,11 @@ namespace hpx::parcelset::policies::blackhole {
         static constexpr char const* name = "blackhole";
         static constexpr bool report_stalls = false;
 
+        // The pages a message is staged in are copied from with plain reads,
+        // they can be in ordinary memory. That halves the mailboxes in the
+        // blocks, which matters on the host: its block is only 4 MB.
+        static constexpr bool private_tx = true;
+
         static constexpr std::size_t scratch_bytes(std::size_t) noexcept
         {
             return node_memory::control_size;
@@ -43,8 +48,19 @@ namespace hpx::parcelset::policies::blackhole {
 
         unsigned char* allocate(mailbox::mailbox_layout const& layout)
         {
-            // every peer's mailboxes are at the same place in its block
-            HPX_ASSERT(layout.bytes() <= node_memory::smallest_block());
+            // Every peer's mailboxes are at the same place in its block. This
+            // depends on the settings and the number of peers, so it is checked
+            // in every build: the mailboxes would reach past the end of a block
+            // otherwise.
+            if (layout.bytes() > node_memory::smallest_block())
+            {
+                HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                    "blackhole::mailbox_transport::allocate",
+                    "the mailboxes of {} peers need {} bytes, the smallest "
+                    "block has {}: use fewer slots or a smaller mtu",
+                    layout.num_pes, layout.bytes(),
+                    node_memory::smallest_block());
+            }
             node_memory::connect();
             return base_ = node_memory::block(layout.my_pe);
         }
