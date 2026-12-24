@@ -11,6 +11,7 @@
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/execution_base.hpp>
 #include <hpx/modules/futures.hpp>
+#include <hpx/modules/lock_registration.hpp>
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
 
@@ -125,13 +126,16 @@ namespace hpx::tensix::experimental {
                 return hpx::resource::get_thread_pool(0).get_scheduler();
             }
 
-            // Change cores, once no worker polls. Called with mtx held.
+            // Change cores, once no worker polls. Called with mtx held by l.
             template <typename F>
-            void change(F&& f)
+            void change(std::unique_lock<hpx::spinlock>& l, F&& f)
             {
-                // spins without suspending the thread, which holds mtx: a
-                // worker polls only a few cores
+                // A worker polls only a few cores, but a read of a core can
+                // take long (on ttsim), and then the wait suspends the thread,
+                // which holds mtx. No worker takes mtx, and a thread that
+                // waits for it in add, remove or get_local_targets yields.
                 changing.store(true, std::memory_order_seq_cst);
+                [[maybe_unused]] hpx::util::ignore_while_checking il(&l);
                 hpx::util::yield_while<false>(
                     [&] {
                         return pollers.load(std::memory_order_seq_cst) != 0;
@@ -155,13 +159,13 @@ namespace hpx::tensix::experimental {
             std::unique_lock<hpx::spinlock> l(mtx);
             if (cores.empty())
                 scheduler()->add_polling_function(&polling_function);
-            change([&] { cores.push_back(core); });
+            change(l, [&] { cores.push_back(core); });
         }
 
         void core_registry::remove(tensix_core* core)
         {
             std::unique_lock<hpx::spinlock> l(mtx);
-            change([&] {
+            change(l, [&] {
                 cores.erase(std::find(cores.begin(), cores.end(), core));
             });
             if (cores.empty())
