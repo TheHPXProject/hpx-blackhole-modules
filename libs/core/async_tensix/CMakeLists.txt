@@ -60,6 +60,7 @@ add_hpx_module(
     hpx_executors
     hpx_functional
     hpx_futures
+    hpx_lock_registration
     hpx_runtime_local
     hpx_synchronization
     hpx_threading_base
