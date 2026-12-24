@@ -9,6 +9,7 @@
 #include <hpx/config.hpp>
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/modules/functional.hpp>
 #include <hpx/modules/runtime_configuration.hpp>
 
 #include <cstddef>
@@ -99,6 +100,11 @@ namespace hpx::parcelset::policies::blackhole {
         // the number of nodes on the card that take part, the first peers
         static std::size_t nodes_;
         static std::uint64_t host_noc_address_;
+        // On a node: maps the host's block, given its address on the network
+        // of the chip and the host's number, once the host has said where it
+        // is (see connect).
+        static hpx::function<unsigned char*(std::uint64_t, std::size_t)>
+            map_host_block_;
         static std::vector<unsigned char*> blocks_;
         static std::vector<std::uint64_t> tokens_;
         static std::uint64_t barriers_;

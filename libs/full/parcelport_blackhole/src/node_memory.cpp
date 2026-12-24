@@ -40,6 +40,8 @@ namespace hpx::parcelset::policies::blackhole {
 
     std::size_t node_memory::rank_ = 0;
     std::size_t node_memory::nodes_ = 0;
+    hpx::function<unsigned char*(std::uint64_t, std::size_t)>
+        node_memory::map_host_block_;
     std::uint64_t node_memory::host_noc_address_ = 0;
     std::vector<unsigned char*> node_memory::blocks_;
     std::vector<std::uint64_t> node_memory::tokens_;
@@ -77,7 +79,16 @@ namespace hpx::parcelset::policies::blackhole {
             std::uint64_t echo;        // the token it has received from here
             std::uint64_t barrier;     // its token plus the number of barriers
             std::uint64_t settings;    // see settings_value
+            // Written by the host only: where its block is on the network of
+            // the chip. A node clears it before it starts, and maps the
+            // host's block once it is set (see connect).
+            std::uint64_t address;
         };
+        static_assert(sizeof(control) == 64);
+
+        // In place of an address on the network of the chip, when the blocks
+        // are files: tells the nodes that the host has started.
+        constexpr std::uint64_t file_address = 0x66696c652d686f73;
 
         // The settings that all peers have to agree on: whether parcels carry
         // checksums, and the number of host peers. A peer that hasn't written
@@ -216,13 +227,16 @@ namespace hpx::parcelset::policies::blackhole {
         // mapped into this process, indexed by node; own is the open (and
         // locked) memory of this node.
 
-        // Without a card: every block is a file.
+        // Without a card: every block is a file. On a node, the host's block
+        // is mapped once the host has started (see connect), as on the card.
         std::vector<unsigned char*> map_files(std::string const& device,
             int own, std::size_t nodes, std::size_t rank)
         {
             std::vector<unsigned char*> blocks(nodes);
             for (std::size_t node = 0; node != nodes; ++node)
             {
+                if (node_memory::is_host(node) && !node_memory::is_host(rank))
+                    continue;
                 int const fd =
                     node == rank ? own : open_block(device, false, node);
                 blocks[node] = map(fd, node_memory::block_size(node), 0);
@@ -371,6 +385,28 @@ namespace hpx::parcelset::policies::blackhole {
         if (!on_card)
         {
             blocks_ = map_files(device, own, peers, rank_);
+            if (this_is_host)
+            {
+                host_noc_address_ = file_address;
+            }
+            else
+            {
+                map_host_block_ = [device](std::uint64_t address,
+                                      std::size_t host) -> unsigned char* {
+                    if (address != file_address)
+                    {
+                        HPX_THROW_EXCEPTION(hpx::error::network_error,
+                            "blackhole::node_memory",
+                            "the host gave the address {:#x} for its block, "
+                            "files need {:#x}",
+                            address, file_address);
+                    }
+                    int const fd = open_block(device, false, host);
+                    unsigned char* const block = map(fd, host_size, 0);
+                    ::close(fd);
+                    return block;
+                };
+            }
         }
         else if (from_host)
         {
@@ -402,6 +438,15 @@ namespace hpx::parcelset::policies::blackhole {
 
         std::size_t const n = blocks_.size();
         unsigned char* const mine = blocks_[rank_];
+
+        // The memory isn't cleared between runs: forget where the host's
+        // block was in an earlier one before saying that this node is ready,
+        // so that an address found later is that of the host running now.
+        for (std::size_t node = 0; node != n; ++node)
+        {
+            if (is_host(node) && !is_host(rank_))
+                put(control_at(mine, node).address, 0);
+        }
         put(ready_at(mine), ready + rank_);
 
         tokens_.assign(n, 0);
@@ -416,12 +461,30 @@ namespace hpx::parcelset::policies::blackhole {
                 if (done[node])
                     continue;
 
+                // A node maps the host's block once the host has said where it
+                // is, written after the node cleared it above.
+                if (blocks_[node] == nullptr)
+                {
+                    std::uint64_t const address =
+                        get(control_at(mine, node).address);
+                    if (address == 0)
+                        continue;
+                    blocks_[node] = map_host_block_(address, node);
+                }
+
                 // don't write before it is known that the memory is reserved
                 auto* const block = blocks_[node];
+                if (get(ready_at(block)) != ready + node)
+                    continue;
+
+                // The host says where its block is, again until the node has
+                // answered: the node clears it when it starts, maybe after the
+                // host saw the ready mark of an earlier run of that node.
+                if (is_host(rank_))
+                    put(control_at(block, rank_).address, host_noc_address_);
+
                 if (!greeted[node])
                 {
-                    if (get(ready_at(block)) != ready + node)
-                        continue;
                     put(control_at(block, rank_).settings, settings_);
                     put(control_at(block, rank_).token, token);
                     greeted[node] = true;
@@ -443,7 +506,7 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 HPX_THROW_EXCEPTION(hpx::error::network_error,
                     "blackhole::node_memory::connect",
-                    "not all {} nodes have started", n);
+                    "not all {} peers have started", n);
             }
             ::usleep(100);
         }
