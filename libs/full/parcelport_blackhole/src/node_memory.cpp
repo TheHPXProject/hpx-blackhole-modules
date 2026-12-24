@@ -18,6 +18,7 @@
 #include <asio/ip/host_name.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -97,6 +98,18 @@ namespace hpx::parcelset::policies::blackhole {
             return windows + (window << window_shift) +
                 (address & ((std::uint64_t(1) << window_shift) - 1));
         }
+
+        // The configuration of the host's window as this process found it,
+        // kept when it points the window at the host's block through
+        // /dev/mem, and put back by node_memory::finalize: the window would
+        // otherwise keep pointing at memory that the host frees when its
+        // program ends.
+        struct saved_window
+        {
+            bool saved = false;
+            std::array<std::uint32_t, 3> config{};
+        };
+        saved_window host_window_found;
 
         // What /dev/bh-nodes offers for the host's block: the ioctl points
         // its window at the block, then mmap at offset host_offset, after the
@@ -375,6 +388,15 @@ namespace hpx::parcelset::policies::blackhole {
                 map(own, node_memory::control_size, window_config);
             auto* const config =
                 static_cast<std::uint32_t volatile*>(registers);
+            // keep what was there first, for finalize
+            if (!host_window_found.saved)
+            {
+                auto const* const c =
+                    config + large_window_config + 3 * host_window;
+                for (std::size_t i = 0; i != 3; ++i)
+                    host_window_found.config[i] = c[i];
+                host_window_found.saved = true;
+            }
             std::uint64_t const where =
                 set_window(config, host_window, address, x, y);
             // the configuration has arrived once it can be read back, as in
@@ -662,6 +684,36 @@ namespace hpx::parcelset::policies::blackhole {
         barriers_ = 0;
         std::memset(mine + control_size, 0, block_size(rank_) - control_size);
         barrier();
+    }
+
+    // Runs when the parcelport's factory is destroyed, after the runtime
+    // has stopped: nothing writes through the window anymore.
+    void node_memory::finalize() noexcept
+    {
+        if (!host_window_found.saved)
+            return;
+        host_window_found.saved = false;
+
+        // As in map_host_with_dev_mem, which needed root as well. Nothing
+        // can be done about a failure while the process ends: the window
+        // then stays as it is, as before this function existed.
+        int const mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        if (mem < 0)
+            return;
+        void* const registers =
+            ::mmap(nullptr, control_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                mem, static_cast<off_t>(window_config));
+        ::close(mem);    // the mapping stays
+        if (registers == MAP_FAILED)
+            return;
+        auto* const c = static_cast<std::uint32_t volatile*>(registers) +
+            large_window_config + 3 * host_window;
+        for (std::size_t i = 0; i != 3; ++i)
+            c[i] = host_window_found.config[i];
+        // the configuration has arrived once it can be read back
+        (void) c[0];
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);
+        ::munmap(registers, control_size);
     }
 
     void node_memory::barrier() noexcept

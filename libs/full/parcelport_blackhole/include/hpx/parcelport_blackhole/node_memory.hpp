@@ -95,6 +95,13 @@ namespace hpx::parcelset::policies::blackhole {
         // Wait for all nodes, and for everything they have written before.
         static void barrier() noexcept;
 
+        // Undo what init and connect changed outside this process: a node
+        // that pointed its window at the host's block through /dev/mem puts
+        // the window back as it found it. Called when the parcelport's
+        // factory is destroyed. With bh_nodes the window belongs to the
+        // module.
+        static void finalize() noexcept;
+
     private:
         static std::size_t rank_;
         // the number of nodes on the card that take part, the first peers

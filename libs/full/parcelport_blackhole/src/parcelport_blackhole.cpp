@@ -89,7 +89,11 @@ struct hpx::traits::plugin_config_data<
         hpx::parcelset::policies::blackhole::node_memory::init(cfg.rtcfg_);
     }
     static constexpr void init(hpx::resource::partitioner&) noexcept {}
-    static constexpr void destroy() noexcept {}
+    // when the parcelport's factory is destroyed, after the runtime stopped
+    static void destroy() noexcept
+    {
+        hpx::parcelset::policies::blackhole::node_memory::finalize();
+    }
 
     static constexpr char const* call() noexcept
     {
