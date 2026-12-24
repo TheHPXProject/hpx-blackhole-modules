@@ -33,6 +33,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -71,6 +72,48 @@ namespace hpx::parcelset::policies::blackhole {
         constexpr std::size_t large_window_config = 0xe00 / 4;
         constexpr std::uint64_t noc_registers = 0x20056000;
         constexpr std::size_t noc_node_id = 0x44 / 4;
+
+        // The host's block, as a node reaches it: the window before those of
+        // the nodes points at the PCIe tile, which forwards the addresses from
+        // 4 << 58 on to the host's memory through the regions the card's
+        // driver on the host has set up (host_card.hpp). The tile is at
+        // (19, 24) on production cards, whichever of the two PCIe tiles is
+        // active (tt-bh-linux, docs/addressing.md); the settings pcie_x and
+        // pcie_y change it.
+        constexpr std::size_t host_window = first_window - 1;
+        constexpr std::uint64_t pcie_offset = std::uint64_t(4) << 58;
+
+        // Point 128 GB window n of this node at address on tile (x, y), and
+        // return where the address is in this node's address space. The
+        // writes through the window are not posted: each one is answered.
+        std::uint64_t set_window(std::uint32_t volatile* config,
+            std::size_t window, std::uint64_t address, std::uint32_t x,
+            std::uint32_t y) noexcept
+        {
+            auto* const c = config + large_window_config + 3 * window;
+            c[0] = static_cast<std::uint32_t>(address >> window_shift);
+            c[1] = x | y << 6;
+            c[2] = 0;
+            return windows + (window << window_shift) +
+                (address & ((std::uint64_t(1) << window_shift) - 1));
+        }
+
+        // What /dev/bh-nodes offers for the host's block: the ioctl points
+        // its window at the block, then mmap at offset host_offset, after the
+        // nodes' blocks, maps it. Declared here as in the module
+        // (driver/bh_nodes.c of TheHPXProject/blackhole-card-setup).
+        struct bh_nodes_host
+        {
+            std::uint64_t address;
+            std::uint64_t size;    // nothing behind the block is mapped
+            std::uint32_t x;
+            std::uint32_t y;
+        };
+        static_assert(sizeof(bh_nodes_host) == 24);
+        constexpr unsigned long bh_nodes_set_host =
+            _IOW(0xbb, 1, bh_nodes_host);
+        constexpr std::uint64_t host_offset =
+            std::size(tiles) * node_memory::size;
 
         // one for each other node, written by that node
         struct alignas(64) control
@@ -283,18 +326,73 @@ namespace hpx::parcelset::policies::blackhole {
                 std::uint64_t address = tiles[node].address;
                 if (node != rank)
                 {
-                    std::size_t const window = first_window + node;
-                    auto* const c = config + large_window_config + 3 * window;
-                    c[0] = static_cast<std::uint32_t>(address >> window_shift);
-                    c[1] = 8 | tiles[node].y << 6;    // not posted
-                    c[2] = 0;
-                    address &= (std::uint64_t(1) << window_shift) - 1;
-                    address += windows + (window << window_shift);
+                    address = set_window(
+                        config, first_window + node, address, 8, tiles[node].y);
                 }
                 blocks[node] = map(own, node_memory::size, address);
             }
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
             return blocks;
+        }
+
+        // The address the host gave for its block must be one the PCIe tile
+        // forwards to the host, and the block must not reach past the end of
+        // the window.
+        void check_host_address(std::uint64_t address)
+        {
+            std::uint64_t const offset =
+                address & ((std::uint64_t(1) << window_shift) - 1);
+            // the card's driver gives addresses from 4 << 58 to 5 << 58
+            // (noc_pcie_offset and noc_dma_limit in tt-kmd)
+            if ((address >> 58) != 4 ||
+                offset + node_memory::host_size >
+                    (std::uint64_t(1) << window_shift))
+            {
+                HPX_THROW_EXCEPTION(hpx::error::network_error,
+                    "blackhole::node_memory",
+                    "the host gave the address {:#x} for its block, which "
+                    "isn't one of the host's memory behind the PCIe tile",
+                    address);
+            }
+        }
+
+        // The host's block on a node with the driver bh_nodes, which points
+        // its window at the block.
+        unsigned char* map_host_with_driver(
+            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
+        {
+            check_host_address(address);
+            bh_nodes_host host{address, node_memory::host_size, x, y};
+            if (::ioctl(own, bh_nodes_set_host, &host) != 0)
+            {
+                // The window reaches more of the host's memory than this
+                // block, so the module lets only root set it.
+                fail(errno == EPERM ?
+                        "pointing the window of bh_nodes at the host's block "
+                        "needs root (CAP_SYS_RAWIO)" :
+                        "can't point the window of bh_nodes at the host's "
+                        "block (a version of the module without it?)");
+            }
+            return map(own, node_memory::host_size, host_offset);
+        }
+
+        // The host's block on a node with /dev/mem: point the window at it.
+        unsigned char* map_host_with_dev_mem(
+            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
+        {
+            check_host_address(address);
+            void* const registers =
+                map(own, node_memory::control_size, window_config);
+            auto* const config =
+                static_cast<std::uint32_t volatile*>(registers);
+            std::uint64_t const where =
+                set_window(config, host_window, address, x, y);
+            // the configuration has arrived once it can be read back, as in
+            // bh_nodes
+            (void) config[large_window_config + 3 * host_window];
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            ::munmap(registers, node_memory::control_size);
+            return map(own, node_memory::host_size, where);
         }
 
         // On the host, with the card's device open (own): the nodes' blocks
@@ -363,15 +461,6 @@ namespace hpx::parcelset::policies::blackhole {
                 "most one host takes part for now",
                 rank_, nodes, hosts, device);
         }
-        // Not yet: the window of a node to the host's memory, through the
-        // PCIe tile of the chip, and how the nodes learn where it is.
-        if (on_card && !this_is_host && hosts != 0)
-        {
-            HPX_THROW_EXCEPTION(hpx::error::not_implemented,
-                "blackhole::node_memory",
-                "nodes on the card can't reach the host's block yet");
-        }
-
         // One program at a time. The lock is released when the process ends,
         // but sometimes only shortly after that: wait for up to 5 seconds.
         int const own = open_block(device, on_card, rank_);
@@ -418,13 +507,21 @@ namespace hpx::parcelset::policies::blackhole {
             host_noc_address_ = mapped.noc_address;
             blocks_ = HPX_MOVE(mapped.blocks);
         }
-        else if (with_driver)
-        {
-            blocks_ = map_with_driver(own, nodes, rank_);
-        }
         else
         {
-            blocks_ = map_with_dev_mem(own, nodes, rank_);
+            // a node on the card: the host's block is mapped once the host
+            // has said where it is (see connect)
+            blocks_ = with_driver ? map_with_driver(own, nodes, rank_) :
+                                    map_with_dev_mem(own, nodes, rank_);
+            blocks_.resize(peers, nullptr);
+
+            auto const x = static_cast<std::uint32_t>(setting("pcie_x"));
+            auto const y = static_cast<std::uint32_t>(setting("pcie_y"));
+            map_host_block_ = [own, with_driver, x, y](std::uint64_t address,
+                                  std::size_t) -> unsigned char* {
+                return with_driver ? map_host_with_driver(own, address, x, y) :
+                                     map_host_with_dev_mem(own, address, x, y);
+            };
         }
     }
 

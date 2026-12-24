@@ -110,6 +110,11 @@ struct hpx::traits::plugin_config_data<
             // the ordering of the host's writes into the nodes' memory: 0
             // relaxed, 1 strict, 2 posted
             "host_ordering = 1\n"
+            // the PCIe tile through which the nodes write into the host's
+            // memory: (19, 24) on production cards, whichever of the two
+            // PCIe tiles is active
+            "pcie_x = 19\n"
+            "pcie_y = 24\n"
             // 0: don't check the pages that arrive, for measurements only.
             // The checksum is what notices a page that was lost or torn on
             // its way through the windows, so leave it on otherwise.
