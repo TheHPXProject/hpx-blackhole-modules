@@ -248,13 +248,23 @@ namespace hpx::parcelset::policies::blackhole {
 
         // Open the memory of a node: the device on the card, or for testing
         // without a card the node's file in shared memory, created if needed.
-        int open_block(
-            std::string const& device, bool on_card, std::size_t node)
+        //
+        // On the host (card_device) the card's driver, tt-kmd, is opened
+        // with O_APPEND, which makes the file "power-aware": it votes for
+        // no power state until it asks for one. A normal open votes for the
+        // default state, and the firmware then sets the clock of the nodes'
+        // cores back to 800 MHz, under the nodes running now. The windows
+        // and the DMA buffer don't depend on the flag (tt-kmd 2.13.0,
+        // chardev.c).
+        int open_block(std::string const& device, bool on_card,
+            std::size_t node, bool card_device = false)
         {
             std::string const name =
                 on_card ? device : device + "." + std::to_string(node);
             int const fd = ::open(name.c_str(),
-                O_RDWR | O_SYNC | O_CLOEXEC | (on_card ? 0 : O_CREAT), 0600);
+                O_RDWR | O_SYNC | O_CLOEXEC | (on_card ? 0 : O_CREAT) |
+                    (card_device ? O_APPEND : 0),
+                0600);
             if (fd < 0 ||
                 (!on_card &&
                     ::ftruncate(fd,
@@ -484,7 +494,7 @@ namespace hpx::parcelset::policies::blackhole {
         }
         // One program at a time. The lock is released when the process ends,
         // but sometimes only shortly after that: wait for up to 5 seconds.
-        int const own = open_block(device, on_card, rank_);
+        int const own = open_block(device, on_card, rank_, from_host);
         for (int tries = 0; ::flock(own, LOCK_EX | LOCK_NB) != 0; ++tries)
         {
             if (tries == 500)
