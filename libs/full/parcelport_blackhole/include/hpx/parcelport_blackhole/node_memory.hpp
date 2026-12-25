@@ -14,6 +14,7 @@
 #include <hpx/modules/runtime_configuration.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -145,6 +146,9 @@ namespace hpx::parcelset::policies::blackhole {
         static std::thread control_thread_;
         static std::atomic<bool> control_stop_;
         static std::uint64_t heartbeat_;
+        // how long the heartbeat of a peer that takes part may stand still
+        // before it is taken for dead, zero for never
+        static std::chrono::seconds peer_timeout_;
 
         // the settings that all nodes have to agree on, and whether to check
         static std::uint64_t settings_;

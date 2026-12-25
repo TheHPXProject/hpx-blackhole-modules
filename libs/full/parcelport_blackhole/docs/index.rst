@@ -116,6 +116,14 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
    * * ``uniform_check``
      * ``1``
      * Whether the nodes compare their settings when they start.
+   * * ``peer_timeout``
+     * ``30``
+     * How many seconds the heartbeat of a peer that takes part may stand still
+       before the others take it for dead, as if HPX had disconnected it: its
+       parcels fail, and a new run of it may join. 0 turns it off. Each peer's
+       control thread counts its heartbeat up every millisecond, also while all
+       its worker threads are busy, so it stands still only when the peer has
+       died or is stopped (e.g. in a debugger: raise it there).
    * * ``sendimm``
      * ``1``
      * Whether to send parcels without queueing them first.

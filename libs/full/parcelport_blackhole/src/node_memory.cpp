@@ -57,6 +57,7 @@ namespace hpx::parcelset::policies::blackhole {
     std::thread node_memory::control_thread_;
     std::atomic<bool> node_memory::control_stop_{false};
     std::uint64_t node_memory::heartbeat_ = 0;
+    std::chrono::seconds node_memory::peer_timeout_{30};
 
     namespace {
 
@@ -169,6 +170,17 @@ namespace hpx::parcelset::policies::blackhole {
         // is found once. Set up by connect(), then used by the control
         // thread alone.
         std::vector<bool> reserved;
+
+        // The heartbeat of each peer as last seen in this block, and when it
+        // last changed: a peer that takes part and whose heartbeat stands
+        // still for peer_timeout_ has died (see control_step). Set up by
+        // connect(), then used by the control thread alone.
+        struct heartbeat_seen
+        {
+            std::uint64_t value = 0;
+            std::chrono::steady_clock::time_point changed;
+        };
+        std::vector<heartbeat_seen> heartbeats;
 
         // In place of an address on the network of the chip, when the blocks
         // are files: tells the nodes that the host has started.
@@ -554,6 +566,8 @@ namespace hpx::parcelset::policies::blackhole {
             hosts);
         uniform_check_ = hpx::util::get_entry_as<int>(
                              cfg, "hpx.parcel.blackhole.uniform_check", 1) != 0;
+        peer_timeout_ = std::chrono::seconds(hpx::util::get_entry_as<int>(
+            cfg, "hpx.parcel.blackhole.peer_timeout", 30));
         // On a node: the driver for the memory that the nodes share, if it
         // is loaded. It needs no root, and has set up the windows and checked
         // the hardware. On the host: the card's device.
@@ -749,6 +763,13 @@ namespace hpx::parcelset::policies::blackhole {
         barriers_ = 0;
         reserved.assign(n, false);
         reserved[rank_] = true;
+        heartbeats.assign(n, heartbeat_seen{});
+        auto const now = std::chrono::steady_clock::now();
+        for (std::size_t node = 0; node != n; ++node)
+        {
+            heartbeats[node] =
+                heartbeat_seen{get(control_at(mine, node).heartbeat), now};
+        }
         members_ = &members;
         control_stop_.store(false, std::memory_order_relaxed);
         control_thread_ = std::thread(&node_memory::control_loop);
@@ -833,6 +854,7 @@ namespace hpx::parcelset::policies::blackhole {
 
         std::size_t const n = blocks_.size();
         unsigned char* const mine = blocks_[rank_];
+        auto const now = std::chrono::steady_clock::now();
         ++heartbeat_;
 
         for (std::size_t node = 0; node != n; ++node)
@@ -857,6 +879,34 @@ namespace hpx::parcelset::policies::blackhole {
                 get(control_at(block, rank_).address) != host_noc_address_)
             {
                 put(control_at(block, rank_).address, host_noc_address_);
+            }
+
+            // A peer that takes part, but whose heartbeat has stood still
+            // for peer_timeout_, has died without anybody telling (its
+            // process was killed, its node reset): its run is over, and it
+            // becomes gone, as when HPX has disconnected it. Its control
+            // thread writes the heartbeat every control_period, also while
+            // all its worker threads are busy, so only a peer that doesn't
+            // run anymore (or is stopped, e.g. in a debugger) stands still.
+            // A peer that is absent is never made gone: its heartbeat is
+            // only what an earlier run left.
+            std::uint64_t const beat = get(control_at(mine, node).heartbeat);
+            heartbeat_seen& seen = heartbeats[node];
+            if (beat != seen.value)
+            {
+                seen.value = beat;
+                seen.changed = now;
+            }
+            else if (peer_timeout_.count() != 0 &&
+                now - seen.changed > peer_timeout_ &&
+                members_->make_gone(node))
+            {
+                std::fprintf(stderr,
+                    "blackhole: peer %zu: the heartbeat of peer %zu has "
+                    "stood still for %lld s, it is taken for dead\n",
+                    rank_, node,
+                    static_cast<long long>(peer_timeout_.count()));
+                continue;
             }
 
             // a run of the peer that hasn't been answered yet has greeted
@@ -890,17 +940,12 @@ namespace hpx::parcelset::policies::blackhole {
             // A new run of a peer this one has exchanged messages with: the
             // earlier run is over. Its messages stop, and once none is in
             // progress the mailbox resets the counters of the pair and makes
-            // it absent (parcelport_base::settle_membership). Until then the
-            // new run waits for its answer, and this looks again next time.
-            member_state const state = members_->state(node);
-            if (state == member_state::member ||
-                state == member_state::joining ||
-                state == member_state::leaving)
-            {
-                members_->change(node, state, member_state::gone);
+            // it absent (reset_gone_peers() in parcelport_mailbox's
+            // peer_reset.hpp). Until then the new run waits for its answer,
+            // and this looks again next time.
+            if (members_->make_gone(node))
                 continue;
-            }
-            if (state != member_state::absent)
+            if (members_->state(node) != member_state::absent)
                 continue;
 
             // Absent, with nothing left of an earlier run: greet it back, the
@@ -909,6 +954,10 @@ namespace hpx::parcelset::policies::blackhole {
             hpx::atomic_ref<std::uint64_t>(tokens_[node])
                 .store(theirs, std::memory_order_release);
             members_->change(node, member_state::absent, member_state::joining);
+            // The heartbeat of the new run counts from now: one read twice
+            // by chance (both count every control_period) doesn't stand
+            // still yet.
+            seen.changed = now;
             put(control_at(block, rank_).settings, settings_);
             put(control_at(block, rank_).token, tokens_[rank_]);
             members_->change(node, member_state::joining, member_state::member);
