@@ -128,6 +128,9 @@ struct hpx::traits::plugin_config_data<
             "checksum = ${HPX_PARCELPORT_BLACKHOLE_CHECKSUM:1}\n"
             // all nodes compare their settings when they start
             "uniform_check = 1\n"
+            // seconds the heartbeat of a peer that takes part may stand still
+            // before it is taken for dead, 0: never
+            "peer_timeout = ${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}\n"
             "worker_progress = 1\n"
             "sendimm = 1\n"
             "stop_timeout = 30\n";

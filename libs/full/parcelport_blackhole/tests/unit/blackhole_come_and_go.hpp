@@ -7,6 +7,12 @@
 // What the test blackhole_come_and_go and its worker share: the actions that
 // each of them calls on the other, and the settings of the Blackhole
 // parcelport. Both programs include this, so both register the same actions.
+//
+// The settings come from the environment (HPX_PARCELPORT_BLACKHOLE_NODES,
+// ..._HOST, ..._DEVICE, ..._PEER_TIMEOUT), which the workers the test
+// launches inherit, and every peer finds its number itself, as AccretiX
+// starts localities. With --files and --nodes they come from the command line
+// instead, and the test gives each worker its number (--rank).
 
 #pragma once
 
@@ -17,6 +23,7 @@
 #include <hpx/modules/parcelset.hpp>
 #include <hpx/modules/runtime_distributed.hpp>
 #include <hpx/modules/testing.hpp>
+#include <hpx/parcelport_blackhole/node_memory.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -90,6 +97,14 @@ inline std::int64_t come_and_go_call_peers(std::vector<hpx::id_type> peers)
 }
 HPX_PLAIN_ACTION(come_and_go_call_peers, come_and_go_call_peers_action)
 
+// The number of the peer of the Blackhole parcelport this runs on: the node's
+// number on a node, the number of nodes on the host.
+inline int come_and_go_node()
+{
+    return hpx::parcelset::policies::blackhole::node_memory::rank();
+}
+HPX_PLAIN_ACTION(come_and_go_node, come_and_go_node_action)
+
 // Asks a worker to leave (hpx::disconnect), see the worker. A flag that
 // publishes no other data: relaxed accesses suffice.
 inline std::atomic<bool> come_and_go_leave_requested{false};
@@ -100,14 +115,15 @@ inline void come_and_go_leave()
 }
 HPX_PLAIN_ACTION(come_and_go_leave, come_and_go_leave_action)
 
-// The settings of the Blackhole parcelport from the command line: the files
-// that take the place of the memory of the nodes (--files), the number of
-// nodes (--nodes) and the number of this peer (--rank, the nodes' numbers on
-// the workers, the number of nodes on the console, which is the host). The
-// heartbeat of a peer that has died stands still for 2 seconds before the
-// others take it for dead (instead of 30), to keep the test short. The
-// options are the caller's: params refers to them (desc_cmdline is a
-// reference), so they have to live until hpx::init returns.
+// The settings of the Blackhole parcelport from the command line, if they
+// are given there: the files that take the place of the memory of the nodes
+// (--files), the number of nodes (--nodes) and the number of this peer
+// (--rank, the nodes' numbers on the workers, the number of nodes on the
+// console, which is the host). The heartbeat of a peer that has died stands
+// still for 2 seconds before the others take it for dead (instead of 30),
+// to keep the test short. The options are the caller's: params refers to
+// them (desc_cmdline is a reference), so they have to live until hpx::init
+// returns.
 inline void come_and_go_configure(int argc, char* argv[],
     hpx::init_params& params, hpx::program_options::options_description& desc)
 {
@@ -130,11 +146,14 @@ inline void come_and_go_configure(int argc, char* argv[],
         get("--nodes=", nodes);
     }
 
-    add("device", files);
-    add("nodes", nodes);
-    add("rank", rank.empty() ? nodes : rank);
-    add("host", "1");
-    add("peer_timeout", "2");
+    if (!files.empty())
+    {
+        add("device", files);
+        add("nodes", nodes);
+        add("rank", rank.empty() ? nodes : rank);
+        add("host", "1");
+        add("peer_timeout", "2");
+    }
 
     // only the worker's locality connects to a running application
     params.cfg.emplace_back("hpx.expect_connecting_localities!=1");

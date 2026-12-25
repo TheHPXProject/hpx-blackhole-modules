@@ -24,6 +24,13 @@
 // parcelport (see come_and_go_call_peers): the host checks the answers of the
 // calls it makes, the workers check theirs and report them with their exit
 // code.
+//
+// The workers are launched as AccretiX launches localities: without any
+// setting of the Blackhole parcelport, which they take from the environment
+// they inherit, and each finds its node number itself (the first node no
+// other program uses, with files). The test checks that each got the number
+// that was free. With --files and --nodes the test gives the settings and
+// each worker its number on the command line instead.
 
 #include <hpx/config.hpp>
 
@@ -53,18 +60,27 @@ namespace {
     };
 
     fs::path worker_exe;
-    std::string files, nodes;
+    std::string files, nodes;    // empty: from the environment
 
+    // Launches a worker, which becomes the given node: it is the first one
+    // that is free, or the test tells it so.
     node launch(std::size_t const rank)
     {
-        std::vector<std::string> const args = {"--hpx:threads=2",
-            "--files=" + files, "--nodes=" + nodes,
-            "--rank=" + std::to_string(rank)};
+        std::vector<std::string> args = {"--hpx:threads=2"};
+        if (!files.empty())
+        {
+            args.push_back("--files=" + files);
+            args.push_back("--nodes=" + nodes);
+            args.push_back("--rank=" + std::to_string(rank));
+        }
         node n;
         n.worker = process::launch_connecting_locality(
             fs::to_string(worker_exe), args);
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
+        HPX_TEST_EQ(
+            hpx::async(come_and_go_node_action(), n.locality).get(),
+            static_cast<int>(rank));
         std::cout << "node " << rank << " runs as locality "
                   << hpx::naming::get_locality_id_from_id(n.locality)
                   << std::endl;
@@ -143,9 +159,18 @@ int hpx_main(hpx::program_options::variables_map& vm)
         "blackhole_come_and_go_worker" HPX_EXECUTABLE_EXTENSION;
     if (vm.contains("launch"))
         worker_exe = vm["launch"].as<std::string>();
-    files = vm["files"].as<std::string>();
-    nodes = vm["nodes"].as<std::string>();
-    HPX_TEST_EQ(nodes, std::string("3"));
+    if (vm.contains("files"))
+    {
+        files = vm["files"].as<std::string>();
+        nodes = vm["nodes"].as<std::string>();
+    }
+    HPX_TEST_EQ(
+        hpx::get_config_entry("hpx.parcel.blackhole.nodes", ""), "3");
+    HPX_TEST_EQ(
+        hpx::get_config_entry("hpx.parcel.blackhole.host", ""), "1");
+
+    // the console is the host, the peer after the nodes
+    HPX_TEST_EQ(come_and_go_node(), 3);
 
     std::map<std::size_t, node> running;
 

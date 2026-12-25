@@ -128,7 +128,7 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
      * ``1``
      * Whether the nodes compare their settings when they start.
    * * ``peer_timeout``
-     * ``30``
+     * ``${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}``
      * How many seconds the heartbeat of a peer that takes part may stand still
        before the others take it for dead, as if HPX had disconnected it: its
        parcels fail, and a new run of it may join. 0 turns it off. Each peer's
