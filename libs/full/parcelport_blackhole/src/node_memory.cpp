@@ -30,6 +30,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -207,6 +208,43 @@ namespace hpx::parcelset::policies::blackhole {
             return static_cast<unsigned char*>(p);
         }
 
+        // A file descriptor that is closed when this goes out of scope,
+        // also when an exception leaves it, unless it was released: for the
+        // descriptors that are needed only until their memory is mapped (a
+        // mapping stays after its descriptor is closed), and for the device
+        // of this peer, which stays open once its memory is mapped.
+        class scoped_fd
+        {
+        public:
+            explicit scoped_fd(int const fd) noexcept
+              : fd_(fd)
+            {
+            }
+
+            scoped_fd(scoped_fd const&) = delete;
+            scoped_fd& operator=(scoped_fd const&) = delete;
+
+            ~scoped_fd()
+            {
+                if (fd_ >= 0)
+                    ::close(fd_);
+            }
+
+            int get() const noexcept
+            {
+                return fd_;
+            }
+
+            // keeps it open, for the caller
+            int release() noexcept
+            {
+                return std::exchange(fd_, -1);
+            }
+
+        private:
+            int fd_;
+        };
+
         std::string device_tree(std::string const& name)
         {
             std::ifstream file("/proc/device-tree/" + name, std::ios::binary);
@@ -303,11 +341,13 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 if (node_memory::is_host(node) && !node_memory::is_host(rank))
                     continue;
-                int const fd =
-                    node == rank ? own : open_block(device, false, node);
-                blocks[node] = map(fd, node_memory::block_size(node), 0);
-                if (node != rank)
-                    ::close(fd);
+                if (node == rank)
+                {
+                    blocks[node] = map(own, node_memory::block_size(node), 0);
+                    continue;
+                }
+                scoped_fd const fd(open_block(device, false, node));
+                blocks[node] = map(fd.get(), node_memory::block_size(node), 0);
             }
             return blocks;
         }
@@ -440,10 +480,8 @@ namespace hpx::parcelset::policies::blackhole {
                          "the host's block, and /dev/mem, which can, needs "
                          "root");
                 }
-                unsigned char* const block =
-                    map_host_with_dev_mem(mem, address, x, y);
-                ::close(mem);    // the mapping stays
-                return block;
+                scoped_fd const closed_after(mem);    // the mapping stays
+                return map_host_with_dev_mem(mem, address, x, y);
             }
             return map(own, node_memory::host_size, host_offset);
         }
@@ -520,17 +558,7 @@ namespace hpx::parcelset::policies::blackhole {
         // Closed again if the memory can't be mapped: that releases the lock
         // and, on the host, makes the card's driver free the windows and the
         // memory it gave for this device. Kept open for the run otherwise.
-        struct close_on_failure
-        {
-            int fd;
-            bool keep = false;
-
-            ~close_on_failure()
-            {
-                if (!keep)
-                    ::close(fd);
-            }
-        } own_guard{own};
+        scoped_fd own_guard(own);
 
         // One program at a time. The lock is released when the process ends,
         // but sometimes only shortly after that: wait for up to 5 seconds.
@@ -541,9 +569,12 @@ namespace hpx::parcelset::policies::blackhole {
             ::usleep(10000);
         }
 
+        // blocks_ is set last in each case: once it isn't empty the
+        // parcelport counts as enabled (see enabled()), so nothing that can
+        // still fail may come after it.
         if (!on_card)
         {
-            blocks_ = map_files(device, own, peers, rank_);
+            auto blocks = map_files(device, own, peers, rank_);
             if (this_is_host)
             {
                 host_noc_address_ = file_address;
@@ -560,12 +591,11 @@ namespace hpx::parcelset::policies::blackhole {
                             "files need {:#x}",
                             address, file_address);
                     }
-                    int const fd = open_block(device, false, host);
-                    unsigned char* const block = map(fd, host_size, 0);
-                    ::close(fd);
-                    return block;
+                    scoped_fd const fd(open_block(device, false, host));
+                    return map(fd.get(), host_size, 0);    // the mapping stays
                 };
             }
+            blocks_ = HPX_MOVE(blocks);
         }
         else if (from_host)
         {
@@ -583,9 +613,9 @@ namespace hpx::parcelset::policies::blackhole {
         {
             // a node on the card: the host's block is mapped once the host
             // has said where it is (see connect)
-            blocks_ = with_driver ? map_with_driver(own, nodes, rank_) :
-                                    map_with_dev_mem(own, nodes, rank_);
-            blocks_.resize(peers, nullptr);
+            auto blocks = with_driver ? map_with_driver(own, nodes, rank_) :
+                                        map_with_dev_mem(own, nodes, rank_);
+            blocks.resize(peers, nullptr);
 
             auto const x = static_cast<std::uint32_t>(setting("pcie_x"));
             auto const y = static_cast<std::uint32_t>(setting("pcie_y"));
@@ -594,8 +624,9 @@ namespace hpx::parcelset::policies::blackhole {
                 return with_driver ? map_host_with_driver(own, address, x, y) :
                                      map_host_with_dev_mem(own, address, x, y);
             };
+            blocks_ = HPX_MOVE(blocks);
         }
-        own_guard.keep = true;
+        own_guard.release();
     }
 
     // Tokens tell the current run from earlier ones: a node that returns the
