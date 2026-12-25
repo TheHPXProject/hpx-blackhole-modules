@@ -10,11 +10,14 @@
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
 #include <hpx/modules/functional.hpp>
+#include <hpx/modules/parcelport_mailbox.hpp>
 #include <hpx/modules/runtime_configuration.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hpx::parcelset::policies::blackhole {
@@ -31,6 +34,12 @@ namespace hpx::parcelset::policies::blackhole {
     // blocks of the nodes through windows of the card (TLB windows).
     //
     // The memory isn't cleared when a program ends.
+    //
+    // Peers come and go: a node may start after the others, leave or die,
+    // while the host stays. Starting together is the same as every peer
+    // joining at once (see connect). Each peer keeps a thread (the control
+    // thread) that tells the others that it runs and answers peers that
+    // join, also while all worker threads of HPX are busy.
     class HPX_EXPORT node_memory
     {
     public:
@@ -89,10 +98,18 @@ namespace hpx::parcelset::policies::blackhole {
             return blocks_[node];
         }
 
-        // Wait for all nodes, and clear the memory of this one.
-        static void connect();
+        using membership_type = mailbox::membership<true>;
 
-        // Wait for all nodes, and for everything they have written before.
+        // Join the peers that run: clear the memory of this one, greet them,
+        // and wait until each has made this one a member and has become one
+        // here. A node waits for the host as well, which has to run. Starts
+        // the control thread, which keeps 'members' up to date from then on.
+        static void connect(membership_type& members);
+
+        // Stop the control thread, before 'members' goes away.
+        static void disconnect() noexcept;
+
+        // Wait for all members, and for everything they have written before.
         static void barrier() noexcept;
 
         // Undo what init and connect changed outside this process: a node
@@ -113,8 +130,21 @@ namespace hpx::parcelset::policies::blackhole {
         static hpx::function<unsigned char*(std::uint64_t, std::size_t)>
             map_host_block_;
         static std::vector<unsigned char*> blocks_;
+        // the token of this run (tokens_[rank_]) and the last one seen of
+        // each peer; the latter only written by the control thread once it
+        // runs
         static std::vector<std::uint64_t> tokens_;
         static std::uint64_t barriers_;
+
+        // The control thread: see connect() and control_loop() in the source.
+        // members_ is the membership of the parcelport's mailbox, which
+        // outlives the thread (disconnect() is called first).
+        static void control_loop();
+        static void control_step();
+        static membership_type* members_;
+        static std::thread control_thread_;
+        static std::atomic<bool> control_stop_;
+        static std::uint64_t heartbeat_;
 
         // the settings that all nodes have to agree on, and whether to check
         static std::uint64_t settings_;

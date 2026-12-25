@@ -39,6 +39,23 @@ namespace hpx::parcelset::policies::blackhole {
         // 4 MB.
         static constexpr bool direct_tx = true;
 
+        // Nodes start after the host, leave or die while the others go on:
+        // the mailbox keeps the membership, which node_memory updates (see
+        // node_memory::connect).
+        static constexpr bool dynamic_membership = true;
+
+        mailbox_transport() = default;
+        mailbox_transport(mailbox_transport const&) = delete;
+        mailbox_transport& operator=(mailbox_transport const&) = delete;
+
+        // The control thread uses the membership, which goes away after this.
+        // Also if allocate() failed after starting the thread: the mailbox
+        // array's constructor destroys the transport then.
+        ~mailbox_transport()
+        {
+            node_memory::disconnect();
+        }
+
         static constexpr std::size_t scratch_bytes(std::size_t) noexcept
         {
             return node_memory::control_size;
@@ -48,7 +65,8 @@ namespace hpx::parcelset::policies::blackhole {
             return slots > 1 ? slots / 2 : 1;
         }
 
-        unsigned char* allocate(mailbox::mailbox_layout const& layout)
+        unsigned char* allocate(mailbox::mailbox_layout const& layout,
+            node_memory::membership_type& members)
         {
             // Every peer's mailboxes are at the same place in its block. This
             // depends on the settings and the number of peers, so it is checked
@@ -63,7 +81,7 @@ namespace hpx::parcelset::policies::blackhole {
                     layout.num_pes, layout.bytes(),
                     node_memory::smallest_block());
             }
-            node_memory::connect();
+            node_memory::connect(members);
             return base_ = node_memory::block(layout.my_pe);
         }
 
