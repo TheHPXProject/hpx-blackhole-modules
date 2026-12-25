@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(__linux__)
@@ -132,6 +133,24 @@ namespace hpx::parcelset::policies::blackhole::host_card {
         mapped_blocks result;
         result.blocks.reserve(nodes.size() + 1);
 
+        // The ranges of addresses mapped so far, unmapped again (with the
+        // windows in them) if not all of the blocks can be mapped. The
+        // windows and the host's memory themselves belong to the open device:
+        // the driver frees them when the caller closes it (see node_memory).
+        struct mapped_ranges
+        {
+            std::vector<std::pair<void*, std::size_t>> ranges;
+            bool keep = false;
+
+            ~mapped_ranges()
+            {
+                if (keep)
+                    return;
+                for (auto const& [range, size] : ranges)
+                    ::munmap(range, size);
+            }
+        } mapped;
+
         // The block of each node through node_size / window_size windows,
         // write-combined, next to each other in one range of addresses: the
         // writes of a page are merged into larger transfers, and the fence
@@ -153,6 +172,7 @@ namespace hpx::parcelset::policies::blackhole::host_card {
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             if (range == MAP_FAILED)
                 fail("can't reserve addresses for the block of a node");
+            mapped.ranges.emplace_back(range, node_size);
             auto* const base = static_cast<unsigned char*>(range);
 
             for (std::size_t offset = 0; offset != node_size;
@@ -207,6 +227,8 @@ namespace hpx::parcelset::policies::blackhole::host_card {
         if (own == MAP_FAILED)
             fail("can't map the memory of the host's block");
 
+        // nothing can fail after this: the mappings stay for the run
+        mapped.keep = true;
         result.blocks.push_back(static_cast<unsigned char*>(own));
         result.noc_address = buf.out.noc_address;
         return result;

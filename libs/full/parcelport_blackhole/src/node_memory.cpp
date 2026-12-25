@@ -514,9 +514,26 @@ namespace hpx::parcelset::policies::blackhole {
                 "most one host takes part for now",
                 rank_, nodes, hosts, device);
         }
+
+        int const own = open_block(device, on_card, rank_, from_host);
+
+        // Closed again if the memory can't be mapped: that releases the lock
+        // and, on the host, makes the card's driver free the windows and the
+        // memory it gave for this device. Kept open for the run otherwise.
+        struct close_on_failure
+        {
+            int fd;
+            bool keep = false;
+
+            ~close_on_failure()
+            {
+                if (!keep)
+                    ::close(fd);
+            }
+        } own_guard{own};
+
         // One program at a time. The lock is released when the process ends,
         // but sometimes only shortly after that: wait for up to 5 seconds.
-        int const own = open_block(device, on_card, rank_, from_host);
         for (int tries = 0; ::flock(own, LOCK_EX | LOCK_NB) != 0; ++tries)
         {
             if (tries == 500)
@@ -578,6 +595,7 @@ namespace hpx::parcelset::policies::blackhole {
                                      map_host_with_dev_mem(own, address, x, y);
             };
         }
+        own_guard.keep = true;
     }
 
     // Tokens tell the current run from earlier ones: a node that returns the

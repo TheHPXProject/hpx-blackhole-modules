@@ -80,8 +80,9 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
      * Meaning
    * * ``nodes``
      * ``${HPX_PARCELPORT_BLACKHOLE_NODES:0}``
-     * The number of nodes that take part. The parcelport is off if this is less
-       than 2.
+     * The number of nodes that take part. The parcelport is off if fewer than
+       two peers take part, the nodes and the host together: one node and the
+       host are enough.
    * * ``host``
      * ``${HPX_PARCELPORT_BLACKHOLE_HOST:0}``
      * Whether the host takes part (0 or 1), as the peer after the nodes. It has
