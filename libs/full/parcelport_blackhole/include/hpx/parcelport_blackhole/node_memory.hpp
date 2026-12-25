@@ -111,7 +111,14 @@ namespace hpx::parcelset::policies::blackhole {
         static void disconnect() noexcept;
 
         // Wait for all members, and for everything they have written before.
+        // A member that has dropped this one (it left, see the source) isn't
+        // waited for.
         static void barrier() noexcept;
+
+        // Whether a peer has entered its barrier: it has published all it
+        // will send (the mailbox then reads the rest of what a peer that
+        // leaves has sent, and drops it).
+        static bool finished(std::size_t node) noexcept;
 
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts

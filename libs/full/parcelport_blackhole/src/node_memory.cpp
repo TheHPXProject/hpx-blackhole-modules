@@ -151,6 +151,11 @@ namespace hpx::parcelset::policies::blackhole {
             // a joining peer tells the peers that run from those that only
             // left their marks in an earlier run (see connect).
             std::uint64_t heartbeat;
+            // The token of the run of this peer that the writer has dropped:
+            // it has left (or died), the writer has read all it sent, and
+            // writes nothing into its memory anymore but the heartbeat. Its
+            // final barrier doesn't wait for the writer (see barrier).
+            std::uint64_t dropped;
         };
         static_assert(sizeof(control) == 64);
 
@@ -181,6 +186,11 @@ namespace hpx::parcelset::policies::blackhole {
             std::chrono::steady_clock::time_point changed;
         };
         std::vector<heartbeat_seen> heartbeats;
+
+        // The token of each peer that this one has told it has dropped it,
+        // so that it is told once. Set up by connect(), then used by the
+        // control thread alone.
+        std::vector<std::uint64_t> dropped_sent;
 
         // In place of an address on the network of the chip, when the blocks
         // are files: tells the nodes that the host has started.
@@ -725,6 +735,7 @@ namespace hpx::parcelset::policies::blackhole {
             put(c.echo, 0);
             put(c.barrier, 0);
             put(c.settings, 0);
+            put(c.dropped, 0);
             if (is_host(node) && !is_host(rank_))
                 put(c.address, 0);
         }
@@ -763,6 +774,7 @@ namespace hpx::parcelset::policies::blackhole {
         barriers_ = 0;
         reserved.assign(n, false);
         reserved[rank_] = true;
+        dropped_sent.assign(n, 0);
         heartbeats.assign(n, heartbeat_seen{});
         auto const now = std::chrono::steady_clock::now();
         for (std::size_t node = 0; node != n; ++node)
@@ -909,6 +921,23 @@ namespace hpx::parcelset::policies::blackhole {
                 continue;
             }
 
+            // A run of the peer that was a member and has been dropped by
+            // the mailbox: it has left (or died), and the mailbox has read
+            // what it sent and has reset the pair, so it is absent again
+            // with the token seen last. Nothing but the heartbeat is written
+            // into its memory from now on (the mailbox stops writing credits
+            // into it once it isn't reachable). Tell it, once, so that its
+            // final barrier doesn't wait for this one: after hpx::disconnect
+            // this one doesn't stop with it. The state was loaded after the
+            // reset (acquire), so the writes into its memory before are
+            // ordered before this one.
+            if (tokens_[node] != 0 && dropped_sent[node] != tokens_[node] &&
+                members_->state(node) == member_state::absent)
+            {
+                put(control_at(block, rank_).dropped, tokens_[node]);
+                dropped_sent[node] = tokens_[node];
+            }
+
             // a run of the peer that hasn't been answered yet has greeted
             // this one
             std::uint64_t const theirs = get(control_at(mine, node).token);
@@ -1004,8 +1033,20 @@ namespace hpx::parcelset::policies::blackhole {
         ::munmap(registers, control_size);
     }
 
+    // The parcelport calls this barrier once, in do_stop: there is none at
+    // start, peers join instead (see connect). So a peer that has entered it
+    // has published all it will send.
+    bool node_memory::finished(std::size_t const node) noexcept
+    {
+        return get(control_at(blocks_[rank_], node).barrier) ==
+            get(tokens_[node]) + 1;
+    }
+
     // Among the members only: the others don't take part, and a member that
-    // stops being one while this waits isn't waited for.
+    // stops being one while this waits isn't waited for. Neither is a member
+    // that has dropped this one: once this one has left with
+    // hpx::disconnect, the others go on and never enter this barrier, they
+    // drop it instead once they have read all it sent (see control_step).
     void node_memory::barrier() noexcept
     {
         if (members_ == nullptr)
@@ -1023,8 +1064,10 @@ namespace hpx::parcelset::policies::blackhole {
         {
             // how far that node is ahead, a huge number for an old token
             auto& theirs = control_at(blocks_[rank_], node).barrier;
+            auto& dropped = control_at(blocks_[rank_], node).dropped;
             while (members_->is_member(node) &&
-                get(theirs) - (get(tokens_[node]) + barriers_) > 1)
+                get(theirs) - (get(tokens_[node]) + barriers_) > 1 &&
+                get(dropped) != tokens_[rank_])
             {
                 ::usleep(10);
             }

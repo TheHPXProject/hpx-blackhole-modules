@@ -85,6 +85,13 @@ namespace hpx::parcelset::policies::blackhole {
             return base_ = node_memory::block(layout.my_pe);
         }
 
+        // A peer that leaves has sent all it will send once it has entered
+        // its final barrier (see node_memory::finished).
+        static bool finished(std::size_t const pe) noexcept
+        {
+            return node_memory::finished(pe);
+        }
+
         static constexpr void progress() noexcept {}
         static constexpr void progress_probe(std::size_t) noexcept {}
         static constexpr void progress_to(std::size_t) noexcept {}
