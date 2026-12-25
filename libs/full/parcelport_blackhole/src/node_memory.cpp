@@ -32,6 +32,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -401,6 +402,43 @@ namespace hpx::parcelset::policies::blackhole {
             return blocks;
         }
 
+        // The number of the node this runs on, as the driver bh_nodes says
+        // (a digit). Read through a descriptor of its own, so that the one
+        // the memory is mapped through is read as before (map_with_driver).
+        std::size_t driver_node_number(char const* driver)
+        {
+            scoped_fd const fd(::open(driver, O_RDONLY | O_CLOEXEC));
+            char number = 0;
+            if (fd.get() < 0 || ::read(fd.get(), &number, 1) != 1 ||
+                number < '0' || number > '9')
+            {
+                fail(std::string("can't read the number of this node from ") +
+                    driver);
+            }
+            return static_cast<std::size_t>(number - '0');
+        }
+
+        // In place of a node's number, for files: the first node whose file
+        // no other program has locked, locked by this one. Returns the open
+        // file and the node's number. A program that has ended releases its
+        // lock, sometimes only shortly after: try for up to 5 seconds.
+        std::pair<int, std::size_t> claim_free_node(
+            std::string const& device, std::size_t const nodes)
+        {
+            for (int tries = 0; tries != 500; ++tries)
+            {
+                for (std::size_t node = 0; node != nodes; ++node)
+                {
+                    int const fd = open_block(device, false, node);
+                    if (::flock(fd, LOCK_EX | LOCK_NB) == 0)
+                        return {fd, node};
+                    ::close(fd);
+                }
+                ::usleep(10000);
+            }
+            fail("no node is free: as many programs run as there are nodes");
+        }
+
         // With the driver bh_nodes: it has set up the windows and checked the
         // hardware, and maps the block of node n at offset n * size.
         std::vector<unsigned char*> map_with_driver(
@@ -569,7 +607,24 @@ namespace hpx::parcelset::policies::blackhole {
         if (enabled())
             return;    // called twice
 
-        rank_ = setting("rank");
+        // The number of this peer. If it isn't set it follows from where
+        // this runs, so that a locality is started on a node (e.g. by
+        // hpx::components::process::launch_connecting_locality) with the
+        // same settings as every other one:
+        //  - the console is the host, if the host takes part (the host is
+        //    locality 0 when it takes part);
+        //  - on a node with the driver bh_nodes, the number the driver says;
+        //  - with files, the first node no other program uses (see below);
+        //  - on a node without the driver it has to be set.
+        bool const automatic =
+            cfg.get_entry("hpx.parcel.blackhole.rank", "").empty();
+        bool claim = false;
+        if (!automatic)
+            rank_ = setting("rank");
+        else if (hosts != 0 && cfg.mode_ == hpx::runtime_mode::console)
+            rank_ = nodes;
+        else
+            claim = true;    // a node, resolved once the device is known
         nodes_ = nodes;
         settings_ = settings_value(hpx::util::get_entry_as<int>(cfg,
                                        "hpx.parcel.blackhole.checksum", 1) != 0,
@@ -583,7 +638,7 @@ namespace hpx::parcelset::policies::blackhole {
         // the hardware. On the host: the card's device.
         constexpr char const* driver = "/dev/bh-nodes";
         constexpr char const* card = "/dev/tenstorrent/";
-        bool const this_is_host = is_host(rank_);
+        bool const this_is_host = !claim && is_host(rank_);
         std::string device = cfg.get_entry("hpx.parcel.blackhole.device", "");
         if (device.empty() && this_is_host)
             device = std::string(card) + "0";
@@ -592,6 +647,30 @@ namespace hpx::parcelset::policies::blackhole {
         bool const with_driver = device == driver;
         bool const from_host = device.rfind(card, 0) == 0;
         bool const on_card = with_driver || device == "/dev/mem" || from_host;
+
+        // A node whose number isn't set: from the driver, or, with files, the
+        // first free node, claimed by locking its file below.
+        if (claim && with_driver)
+        {
+            rank_ = driver_node_number(driver);
+            claim = false;
+        }
+        else if (claim && on_card)
+        {
+            HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                "blackhole::node_memory",
+                "set hpx.parcel.blackhole.rank to the number of this node: "
+                "without the driver bh_nodes ({}) it can't be found",
+                device);
+        }
+        else if (claim && nodes == 0)
+        {
+            HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                "blackhole::node_memory",
+                "this isn't the console, so it isn't the host, and there are "
+                "no nodes for it: set hpx.parcel.blackhole.rank");
+        }
+
         if (rank_ >= peers || hosts > 1 ||
             (on_card && nodes > std::size(tiles)) ||
             (from_host != this_is_host && on_card))
@@ -604,7 +683,11 @@ namespace hpx::parcelset::policies::blackhole {
                 rank_, nodes, hosts, device);
         }
 
-        int const own = open_block(device, on_card, rank_, from_host);
+        int own = -1;
+        if (claim)
+            std::tie(own, rank_) = claim_free_node(device, nodes);
+        else
+            own = open_block(device, on_card, rank_, from_host);
 
         // Closed again if the memory can't be mapped: that releases the lock
         // and, on the host, makes the card's driver free the windows and the

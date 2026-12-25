@@ -104,8 +104,8 @@ struct hpx::traits::plugin_config_data<
             // nodes
             "host = ${HPX_PARCELPORT_BLACKHOLE_HOST:0}\n"
             // the number of this peer: 0 to nodes - 1 on the nodes, nodes on
-            // the host
-            "rank = ${HPX_PARCELPORT_BLACKHOLE_RANK:0}\n"
+            // the host; empty: found by the parcelport (see node_memory::init)
+            "rank = ${HPX_PARCELPORT_BLACKHOLE_RANK:}\n"
             // On a node /dev/bh-nodes or /dev/mem, empty: the first one if it
             // exists. On the host the card, /dev/tenstorrent/<n>, empty:
             // /dev/tenstorrent/0. Anything else is the prefix of files used
