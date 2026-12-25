@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -134,6 +135,11 @@ int hpx_main()
     // TCP has started the localities, but the calls don't use it (without
     // the parcelport counters this can't be checked)
     HPX_TEST_LT(sent_with_tcp() - tcp, static_cast<std::int64_t>(40));
+#else
+    // say so instead of passing a check that measured nothing
+    std::cout << "blackhole_fast_path: the check that the calls don't use "
+                 "TCP needs HPX_WITH_PARCELPORT_COUNTERS=ON, skipped"
+              << std::endl;
 #endif
 
     return hpx::finalize();
