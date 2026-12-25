@@ -106,8 +106,10 @@ int main(int argc, char* argv[])
             "!=" + std::string(value));
     };
 
-    // The numbers of the localities are those of the simulated nodes.
+    // The numbers of the localities are those of the simulated nodes. With
+    // --host-peer the last locality is the host, the peer after the nodes.
     std::string_view files, rank, nodes;
+    bool host_peer = false;
     for (int i = 1; i != argc; ++i)
     {
         std::string_view const arg = argv[i];
@@ -119,18 +121,28 @@ int main(int argc, char* argv[])
         get("--files=", files);
         get("--hpx:node=", rank);
         get("--hpx:localities=", nodes);
+        host_peer = host_peer || arg == "--host-peer";
     }
 
     if (!files.empty())
     {
         add("device", files);
         add("rank", rank);
-        add("nodes", nodes);
+        if (host_peer)
+        {
+            add("nodes", std::to_string(std::stoul(std::string(nodes)) - 1));
+            add("host", "1");
+        }
+        else
+        {
+            add("nodes", nodes);
+        }
     }
 
     hpx::program_options::options_description desc;
     desc.add_options()("files", hpx::program_options::value<std::string>(),
-        "use these files instead of the memory of the nodes");
+        "use these files instead of the memory of the nodes")(
+        "host-peer", "with --files: the last locality takes part as the host");
     params.desc_cmdline = desc;
 
     HPX_TEST_EQ(hpx::init(argc, argv, params), 0);

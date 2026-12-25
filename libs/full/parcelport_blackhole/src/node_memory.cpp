@@ -13,9 +13,12 @@
 #include <hpx/modules/util.hpp>
 #include <hpx/parcelport_blackhole/node_memory.hpp>
 
+#include "host_card.hpp"
+
 #include <asio/ip/host_name.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -27,16 +30,22 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 namespace hpx::parcelset::policies::blackhole {
 
     std::size_t node_memory::rank_ = 0;
+    std::size_t node_memory::nodes_ = 0;
+    hpx::function<unsigned char*(std::uint64_t, std::size_t)>
+        node_memory::map_host_block_;
+    std::uint64_t node_memory::host_noc_address_ = 0;
     std::vector<unsigned char*> node_memory::blocks_;
     std::vector<std::uint64_t> node_memory::tokens_;
     std::uint64_t node_memory::barriers_ = 0;
@@ -66,6 +75,60 @@ namespace hpx::parcelset::policies::blackhole {
         constexpr std::uint64_t noc_registers = 0x20056000;
         constexpr std::size_t noc_node_id = 0x44 / 4;
 
+        // The host's block, as a node reaches it: the window before those of
+        // the nodes points at the PCIe tile, which forwards the addresses from
+        // 4 << 58 on to the host's memory through the regions the card's
+        // driver on the host has set up (host_card.hpp). The tile is at
+        // (19, 24) on production cards, whichever of the two PCIe tiles is
+        // active (tt-bh-linux, docs/addressing.md); the settings pcie_x and
+        // pcie_y change it.
+        constexpr std::size_t host_window = first_window - 1;
+        constexpr std::uint64_t pcie_offset = std::uint64_t(4) << 58;
+
+        // Point 128 GB window n of this node at address on tile (x, y), and
+        // return where the address is in this node's address space. The
+        // writes through the window are not posted: each one is answered.
+        std::uint64_t set_window(std::uint32_t volatile* config,
+            std::size_t window, std::uint64_t address, std::uint32_t x,
+            std::uint32_t y) noexcept
+        {
+            auto* const c = config + large_window_config + 3 * window;
+            c[0] = static_cast<std::uint32_t>(address >> window_shift);
+            c[1] = x | y << 6;
+            c[2] = 0;
+            return windows + (window << window_shift) +
+                (address & ((std::uint64_t(1) << window_shift) - 1));
+        }
+
+        // The configuration of the host's window as this process found it,
+        // kept when it points the window at the host's block through
+        // /dev/mem, and put back by node_memory::finalize: the window would
+        // otherwise keep pointing at memory that the host frees when its
+        // program ends.
+        struct saved_window
+        {
+            bool saved = false;
+            std::array<std::uint32_t, 3> config{};
+        };
+        saved_window host_window_found;
+
+        // What /dev/bh-nodes offers for the host's block: the ioctl points
+        // its window at the block, then mmap at offset host_offset, after the
+        // nodes' blocks, maps it. Declared here as in the module
+        // (driver/bh_nodes.c of TheHPXProject/blackhole-card-setup).
+        struct bh_nodes_host
+        {
+            std::uint64_t address;
+            std::uint64_t size;    // nothing behind the block is mapped
+            std::uint32_t x;
+            std::uint32_t y;
+        };
+        static_assert(sizeof(bh_nodes_host) == 24);
+        constexpr unsigned long bh_nodes_set_host =
+            _IOW(0xbb, 1, bh_nodes_host);
+        constexpr std::uint64_t host_offset =
+            std::size(tiles) * node_memory::size;
+
         // one for each other node, written by that node
         struct alignas(64) control
         {
@@ -73,14 +136,33 @@ namespace hpx::parcelset::policies::blackhole {
             std::uint64_t echo;        // the token it has received from here
             std::uint64_t barrier;     // its token plus the number of barriers
             std::uint64_t settings;    // see settings_value
+            // Written by the host only: where its block is on the network of
+            // the chip. A node clears it before it starts, and maps the
+            // host's block once it is set (see connect).
+            std::uint64_t address;
         };
+        static_assert(sizeof(control) == 64);
 
-        // The settings that all nodes have to agree on. A node that hasn't
-        // written them, or a program of another version, gives another value.
+        // In place of an address on the network of the chip, when the blocks
+        // are files: tells the nodes that the host has started.
+        constexpr std::uint64_t file_address = 0x66696c652d686f73;
+
+        // The settings that all peers have to agree on: whether parcels carry
+        // checksums, and the number of host peers. A peer that hasn't written
+        // them, or a program of another version, gives another value.
         constexpr std::uint64_t settings_tag = 0x5e7700000000;
-        constexpr std::uint64_t settings_value(bool checksum) noexcept
+        constexpr std::uint64_t settings_value(
+            bool checksum, std::size_t hosts) noexcept
         {
-            return settings_tag | (checksum ? 1 : 0);
+            return settings_tag | (checksum ? 1 : 0) | (hosts & 0xff) << 1;
+        }
+        std::string describe_settings(std::uint64_t value)
+        {
+            if ((value & ~std::uint64_t(0x1ff)) != settings_tag)
+                return "unknown";
+            return "hpx.parcel.blackhole.checksum=" +
+                std::to_string(value & 1) + ", hpx.parcel.blackhole.host=" +
+                std::to_string(value >> 1 & 0xff);
         }
 
         // the first 64 bytes, plus the node: it has reserved the block
@@ -125,6 +207,43 @@ namespace hpx::parcelset::policies::blackhole {
                 fail("can't map the memory of a node");
             return static_cast<unsigned char*>(p);
         }
+
+        // A file descriptor that is closed when this goes out of scope,
+        // also when an exception leaves it, unless it was released: for the
+        // descriptors that are needed only until their memory is mapped (a
+        // mapping stays after its descriptor is closed), and for the device
+        // of this peer, which stays open once its memory is mapped.
+        class scoped_fd
+        {
+        public:
+            explicit scoped_fd(int const fd) noexcept
+              : fd_(fd)
+            {
+            }
+
+            scoped_fd(scoped_fd const&) = delete;
+            scoped_fd& operator=(scoped_fd const&) = delete;
+
+            ~scoped_fd()
+            {
+                if (fd_ >= 0)
+                    ::close(fd_);
+            }
+
+            int get() const noexcept
+            {
+                return fd_;
+            }
+
+            // keeps it open, for the caller
+            int release() noexcept
+            {
+                return std::exchange(fd_, -1);
+            }
+
+        private:
+            int fd_;
+        };
 
         std::string device_tree(std::string const& name)
         {
@@ -177,6 +296,208 @@ namespace hpx::parcelset::policies::blackhole {
                         "/proc/device-tree/" + name.str() + "/no-map"),
                 "its memory isn't reserved in the device tree");
         }
+
+        // Open the memory of a node: the device on the card, or for testing
+        // without a card the node's file in shared memory, created if needed.
+        //
+        // On the host (card_device) the card's driver, tt-kmd, is opened
+        // with O_APPEND, which makes the file "power-aware": it votes for
+        // no power state until it asks for one. A normal open votes for the
+        // default state, and the firmware then sets the clock of the nodes'
+        // cores back to 800 MHz, under the nodes running now. The windows
+        // and the DMA buffer don't depend on the flag (tt-kmd 2.13.0,
+        // chardev.c).
+        int open_block(std::string const& device, bool on_card,
+            std::size_t node, bool card_device = false)
+        {
+            std::string const name =
+                on_card ? device : device + "." + std::to_string(node);
+            int const fd = ::open(name.c_str(),
+                O_RDWR | O_SYNC | O_CLOEXEC | (on_card ? 0 : O_CREAT) |
+                    (card_device ? O_APPEND : 0),
+                0600);
+            if (fd < 0 ||
+                (!on_card &&
+                    ::ftruncate(fd,
+                        static_cast<off_t>(node_memory::block_size(node))) !=
+                        0))
+            {
+                fail("can't open " + name);
+            }
+            return fd;
+        }
+
+        // The ways of reaching the blocks of all nodes. Each returns them
+        // mapped into this process, indexed by node; own is the open (and
+        // locked) memory of this node.
+
+        // Without a card: every block is a file. On a node, the host's block
+        // is mapped once the host has started (see connect), as on the card.
+        std::vector<unsigned char*> map_files(std::string const& device,
+            int own, std::size_t nodes, std::size_t rank)
+        {
+            std::vector<unsigned char*> blocks(nodes);
+            for (std::size_t node = 0; node != nodes; ++node)
+            {
+                if (node_memory::is_host(node) && !node_memory::is_host(rank))
+                    continue;
+                if (node == rank)
+                {
+                    blocks[node] = map(own, node_memory::block_size(node), 0);
+                    continue;
+                }
+                scoped_fd const fd(open_block(device, false, node));
+                blocks[node] = map(fd.get(), node_memory::block_size(node), 0);
+            }
+            return blocks;
+        }
+
+        // With the driver bh_nodes: it has set up the windows and checked the
+        // hardware, and maps the block of node n at offset n * size.
+        std::vector<unsigned char*> map_with_driver(
+            int own, std::size_t nodes, std::size_t rank)
+        {
+            char number = 0;
+            if (::read(own, &number, 1) != 1)
+                fail("can't read the number of this node");
+            if (number != static_cast<char>('0' + rank))
+            {
+                HPX_THROW_EXCEPTION(hpx::error::network_error,
+                    "blackhole::node_memory", "this is node {}, not {}", number,
+                    rank);
+            }
+            std::vector<unsigned char*> blocks(nodes);
+            for (std::size_t node = 0; node != nodes; ++node)
+                blocks[node] =
+                    map(own, node_memory::size, node * node_memory::size);
+            return blocks;
+        }
+
+        // With /dev/mem, as root: check the hardware and set up one window
+        // for each other node.
+        std::vector<unsigned char*> map_with_dev_mem(
+            int own, std::size_t nodes, std::size_t rank)
+        {
+            check_hardware(own, rank);
+            void* const registers =
+                map(own, node_memory::control_size, window_config);
+            auto* const config =
+                static_cast<std::uint32_t volatile*>(registers);
+            std::vector<unsigned char*> blocks(nodes);
+            for (std::size_t node = 0; node != nodes; ++node)
+            {
+                std::uint64_t address = tiles[node].address;
+                if (node != rank)
+                {
+                    address = set_window(
+                        config, first_window + node, address, 8, tiles[node].y);
+                }
+                blocks[node] = map(own, node_memory::size, address);
+            }
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            return blocks;
+        }
+
+        // The address the host gave for its block must be one the PCIe tile
+        // forwards to the host, and the block must not reach past the end of
+        // the window.
+        void check_host_address(std::uint64_t address)
+        {
+            std::uint64_t const offset =
+                address & ((std::uint64_t(1) << window_shift) - 1);
+            // the card's driver gives addresses from 4 << 58 to 5 << 58
+            // (noc_pcie_offset and noc_dma_limit in tt-kmd)
+            if ((address >> 58) != 4 ||
+                offset + node_memory::host_size >
+                    (std::uint64_t(1) << window_shift))
+            {
+                HPX_THROW_EXCEPTION(hpx::error::network_error,
+                    "blackhole::node_memory",
+                    "the host gave the address {:#x} for its block, which "
+                    "isn't one of the host's memory behind the PCIe tile",
+                    address);
+            }
+        }
+
+        // The host's block on a node with /dev/mem: point the window at it.
+        unsigned char* map_host_with_dev_mem(
+            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
+        {
+            check_host_address(address);
+            void* const registers =
+                map(own, node_memory::control_size, window_config);
+            auto* const config =
+                static_cast<std::uint32_t volatile*>(registers);
+            // keep what was there first, for finalize
+            if (!host_window_found.saved)
+            {
+                auto const* const c =
+                    config + large_window_config + 3 * host_window;
+                for (std::size_t i = 0; i != 3; ++i)
+                    host_window_found.config[i] = c[i];
+                host_window_found.saved = true;
+            }
+            std::uint64_t const where =
+                set_window(config, host_window, address, x, y);
+            // the configuration has arrived once it can be read back, as in
+            // bh_nodes
+            (void) config[large_window_config + 3 * host_window];
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            ::munmap(registers, node_memory::control_size);
+            return map(own, node_memory::host_size, where);
+        }
+
+        // The host's block on a node with the driver bh_nodes, which points
+        // its window at the block.
+        unsigned char* map_host_with_driver(
+            int own, std::uint64_t address, std::uint32_t x, std::uint32_t y)
+        {
+            check_host_address(address);
+            bh_nodes_host host{address, node_memory::host_size, x, y};
+            if (::ioctl(own, bh_nodes_set_host, &host) != 0)
+            {
+                // The window reaches more of the host's memory than this
+                // block, so the module lets only root set it.
+                if (errno == EPERM)
+                {
+                    fail("pointing the window of bh_nodes at the host's "
+                         "block needs root (CAP_SYS_RAWIO)");
+                }
+                if (errno != ENOTTY)
+                {
+                    fail("can't point the window of bh_nodes at the host's "
+                         "block");
+                }
+
+                // A version of bh_nodes without the host's window (before
+                // BH_NODES_SET_HOST): set the window through /dev/mem
+                // instead, which needs root as the ioctl does. The nodes'
+                // blocks stay mapped through the module.
+                int const mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+                if (mem < 0)
+                {
+                    fail("this version of bh_nodes can't point a window at "
+                         "the host's block, and /dev/mem, which can, needs "
+                         "root");
+                }
+                scoped_fd const closed_after(mem);    // the mapping stays
+                return map_host_with_dev_mem(mem, address, x, y);
+            }
+            return map(own, node_memory::host_size, host_offset);
+        }
+
+        // On the host, with the card's device open (own): the nodes' blocks
+        // through windows of the card, its own in memory that the driver of
+        // the card allocates (see host_card.hpp).
+        host_card::mapped_blocks map_from_host(
+            int own, std::size_t nodes, int ordering)
+        {
+            std::vector<host_card::node_block> where;
+            for (std::size_t node = 0; node != nodes; ++node)
+                where.push_back({8, tiles[node].y, tiles[node].address});
+            return host_card::map(own, where, node_memory::size,
+                node_memory::host_size, ordering);
+        }
     }    // namespace
 
     void node_memory::init(util::runtime_configuration& cfg)
@@ -185,8 +506,11 @@ namespace hpx::parcelset::policies::blackhole {
             return hpx::util::get_entry_as<std::size_t>(
                 cfg, std::string("hpx.parcel.blackhole.") + name, 0);
         };
+        // the nodes on the card, and the host, the peer after them
         std::size_t const nodes = setting("nodes");
-        if (cfg.mode_ == hpx::runtime_mode::local || nodes < 2 ||
+        std::size_t const hosts = setting("host");
+        std::size_t const peers = nodes + hosts;
+        if (cfg.mode_ == hpx::runtime_mode::local || peers < 2 ||
             setting("enable") == 0)
         {
             cfg.add_entry("hpx.parcel.blackhole.enable", "0");
@@ -197,40 +521,47 @@ namespace hpx::parcelset::policies::blackhole {
             return;    // called twice
 
         rank_ = setting("rank");
-        settings_ =
-            settings_value(hpx::util::get_entry_as<int>(
-                               cfg, "hpx.parcel.blackhole.checksum", 1) != 0);
+        nodes_ = nodes;
+        settings_ = settings_value(hpx::util::get_entry_as<int>(cfg,
+                                       "hpx.parcel.blackhole.checksum", 1) != 0,
+            hosts);
         uniform_check_ = hpx::util::get_entry_as<int>(
                              cfg, "hpx.parcel.blackhole.uniform_check", 1) != 0;
-        // The driver for the memory that the nodes share, if it is loaded. It
-        // needs no root, and has set up the windows and checked the hardware.
+        // On a node: the driver for the memory that the nodes share, if it
+        // is loaded. It needs no root, and has set up the windows and checked
+        // the hardware. On the host: the card's device.
         constexpr char const* driver = "/dev/bh-nodes";
+        constexpr char const* card = "/dev/tenstorrent/";
+        bool const this_is_host = is_host(rank_);
         std::string device = cfg.get_entry("hpx.parcel.blackhole.device", "");
-        if (device.empty())
+        if (device.empty() && this_is_host)
+            device = std::string(card) + "0";
+        else if (device.empty())
             device = ::access(driver, F_OK) == 0 ? driver : "/dev/mem";
         bool const with_driver = device == driver;
-        bool const on_card = with_driver || device == "/dev/mem";
-        if (rank_ >= nodes || (on_card && nodes > std::size(tiles)))
+        bool const from_host = device.rfind(card, 0) == 0;
+        bool const on_card = with_driver || device == "/dev/mem" || from_host;
+        if (rank_ >= peers || hosts > 1 ||
+            (on_card && nodes > std::size(tiles)) ||
+            (from_host != this_is_host && on_card))
         {
             HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
                 "blackhole::node_memory",
-                "invalid hpx.parcel.blackhole.rank or nodes");
+                "invalid hpx.parcel.blackhole.rank ({}), nodes ({}), host ({}) "
+                "or device ({}); the host is the peer after the nodes, at "
+                "most one host takes part for now",
+                rank_, nodes, hosts, device);
         }
 
-        // for testing without a card the blocks are files, in shared memory
-        auto const open = [&](std::size_t node) {
-            std::string const name =
-                on_card ? device : device + "." + std::to_string(node);
-            int const fd = ::open(name.c_str(),
-                O_RDWR | O_SYNC | O_CLOEXEC | (on_card ? 0 : O_CREAT), 0600);
-            if (fd < 0 || (!on_card && ::ftruncate(fd, size) != 0))
-                fail("can't open " + name);
-            return fd;
-        };
+        int const own = open_block(device, on_card, rank_, from_host);
+
+        // Closed again if the memory can't be mapped: that releases the lock
+        // and, on the host, makes the card's driver free the windows and the
+        // memory it gave for this device. Kept open for the run otherwise.
+        scoped_fd own_guard(own);
 
         // One program at a time. The lock is released when the process ends,
         // but sometimes only shortly after that: wait for up to 5 seconds.
-        int const own = open(rank_);
         for (int tries = 0; ::flock(own, LOCK_EX | LOCK_NB) != 0; ++tries)
         {
             if (tries == 500)
@@ -238,55 +569,64 @@ namespace hpx::parcelset::policies::blackhole {
             ::usleep(10000);
         }
 
-        std::vector<unsigned char*> blocks(nodes);
+        // blocks_ is set last in each case: once it isn't empty the
+        // parcelport counts as enabled (see enabled()), so nothing that can
+        // still fail may come after it.
         if (!on_card)
         {
-            for (std::size_t node = 0; node != nodes; ++node)
+            auto blocks = map_files(device, own, peers, rank_);
+            if (this_is_host)
             {
-                int const fd = node == rank_ ? own : open(node);
-                blocks[node] = map(fd, size, 0);
-                if (node != rank_)
-                    ::close(fd);
+                host_noc_address_ = file_address;
             }
+            else
+            {
+                map_host_block_ = [device](std::uint64_t address,
+                                      std::size_t host) -> unsigned char* {
+                    if (address != file_address)
+                    {
+                        HPX_THROW_EXCEPTION(hpx::error::network_error,
+                            "blackhole::node_memory",
+                            "the host gave the address {:#x} for its block, "
+                            "files need {:#x}",
+                            address, file_address);
+                    }
+                    scoped_fd const fd(open_block(device, false, host));
+                    return map(fd.get(), host_size, 0);    // the mapping stays
+                };
+            }
+            blocks_ = HPX_MOVE(blocks);
         }
-        else if (with_driver)
+        else if (from_host)
         {
-            char number = 0;
-            if (::read(own, &number, 1) != 1)
-                fail("can't read the number of this node");
-            if (number != static_cast<char>('0' + rank_))
-            {
-                HPX_THROW_EXCEPTION(hpx::error::network_error,
-                    "blackhole::node_memory", "this is node {}, not {}", number,
-                    rank_);
-            }
-            for (std::size_t node = 0; node != nodes; ++node)
-                blocks[node] = map(own, size, node * size);
+            // relaxed ordering of the windows' writes: the store fence
+            // before each counter keeps the counter after the data (no
+            // counter of 210,000 arrived early), and strict ordering costs a
+            // factor of 30 in bandwidth
+            auto mapped = map_from_host(own, nodes,
+                hpx::util::get_entry_as<int>(
+                    cfg, "hpx.parcel.blackhole.host_ordering", 0));
+            host_noc_address_ = mapped.noc_address;
+            blocks_ = HPX_MOVE(mapped.blocks);
         }
         else
         {
-            check_hardware(own, rank_);
-            void* const registers = map(own, control_size, window_config);
-            auto* const config =
-                static_cast<std::uint32_t volatile*>(registers);
-            for (std::size_t node = 0; node != nodes; ++node)
-            {
-                std::uint64_t address = tiles[node].address;
-                if (node != rank_)
-                {
-                    std::size_t const window = first_window + node;
-                    auto* const c = config + large_window_config + 3 * window;
-                    c[0] = static_cast<std::uint32_t>(address >> window_shift);
-                    c[1] = 8 | tiles[node].y << 6;    // not posted
-                    c[2] = 0;
-                    address &= (std::uint64_t(1) << window_shift) - 1;
-                    address += windows + (window << window_shift);
-                }
-                blocks[node] = map(own, size, address);
-            }
-            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            // a node on the card: the host's block is mapped once the host
+            // has said where it is (see connect)
+            auto blocks = with_driver ? map_with_driver(own, nodes, rank_) :
+                                        map_with_dev_mem(own, nodes, rank_);
+            blocks.resize(peers, nullptr);
+
+            auto const x = static_cast<std::uint32_t>(setting("pcie_x"));
+            auto const y = static_cast<std::uint32_t>(setting("pcie_y"));
+            map_host_block_ = [own, with_driver, x, y](std::uint64_t address,
+                                  std::size_t) -> unsigned char* {
+                return with_driver ? map_host_with_driver(own, address, x, y) :
+                                     map_host_with_dev_mem(own, address, x, y);
+            };
+            blocks_ = HPX_MOVE(blocks);
         }
-        blocks_ = HPX_MOVE(blocks);
+        own_guard.release();
     }
 
     // Tokens tell the current run from earlier ones: a node that returns the
@@ -299,6 +639,15 @@ namespace hpx::parcelset::policies::blackhole {
 
         std::size_t const n = blocks_.size();
         unsigned char* const mine = blocks_[rank_];
+
+        // The memory isn't cleared between runs: forget where the host's
+        // block was in an earlier one before saying that this node is ready,
+        // so that an address found later is that of the host running now.
+        for (std::size_t node = 0; node != n; ++node)
+        {
+            if (is_host(node) && !is_host(rank_))
+                put(control_at(mine, node).address, 0);
+        }
         put(ready_at(mine), ready + rank_);
 
         tokens_.assign(n, 0);
@@ -313,12 +662,30 @@ namespace hpx::parcelset::policies::blackhole {
                 if (done[node])
                     continue;
 
+                // A node maps the host's block once the host has said where it
+                // is, written after the node cleared it above.
+                if (blocks_[node] == nullptr)
+                {
+                    std::uint64_t const address =
+                        get(control_at(mine, node).address);
+                    if (address == 0)
+                        continue;
+                    blocks_[node] = map_host_block_(address, node);
+                }
+
                 // don't write before it is known that the memory is reserved
                 auto* const block = blocks_[node];
+                if (get(ready_at(block)) != ready + node)
+                    continue;
+
+                // The host says where its block is, again until the node has
+                // answered: the node clears it when it starts, maybe after the
+                // host saw the ready mark of an earlier run of that node.
+                if (is_host(rank_))
+                    put(control_at(block, rank_).address, host_noc_address_);
+
                 if (!greeted[node])
                 {
-                    if (get(ready_at(block)) != ready + node)
-                        continue;
                     put(control_at(block, rank_).settings, settings_);
                     put(control_at(block, rank_).token, token);
                     greeted[node] = true;
@@ -340,7 +707,7 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 HPX_THROW_EXCEPTION(hpx::error::network_error,
                     "blackhole::node_memory::connect",
-                    "not all {} nodes have started", n);
+                    "not all {} peers have started", n);
             }
             ::usleep(100);
         }
@@ -354,21 +721,48 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
                     "blackhole::node_memory::connect",
-                    "the settings of node {} differ from those of node {}: "
-                    "hpx.parcel.blackhole.checksum={} (node {}: {}); all "
-                    "nodes must use the same value",
-                    rank_, node, settings_ & 1, node,
-                    (theirs & ~std::uint64_t(1)) == settings_tag ?
-                        std::to_string(theirs & 1) :
-                        std::string("unknown"));
+                    "the settings of peer {} differ from those of peer {}: "
+                    "{} (peer {}: {}); all peers must use the same values",
+                    rank_, node, describe_settings(settings_), node,
+                    describe_settings(theirs));
             }
         }
 
         // nobody writes anything else before all have left the barrier
         tokens_[rank_] = token;
         barriers_ = 0;
-        std::memset(mine + control_size, 0, size - control_size);
+        std::memset(mine + control_size, 0, block_size(rank_) - control_size);
         barrier();
+    }
+
+    // Runs when the parcelport's factory is destroyed, after the runtime
+    // has stopped: nothing writes through the window anymore.
+    void node_memory::finalize() noexcept
+    {
+        if (!host_window_found.saved)
+            return;
+        host_window_found.saved = false;
+
+        // As in map_host_with_dev_mem, which needed root as well. Nothing
+        // can be done about a failure while the process ends: the window
+        // then stays as it is, as before this function existed.
+        int const mem = ::open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+        if (mem < 0)
+            return;
+        void* const registers =
+            ::mmap(nullptr, control_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                mem, static_cast<off_t>(window_config));
+        ::close(mem);    // the mapping stays
+        if (registers == MAP_FAILED)
+            return;
+        auto* const c = static_cast<std::uint32_t volatile*>(registers) +
+            large_window_config + 3 * host_window;
+        for (std::size_t i = 0; i != 3; ++i)
+            c[i] = host_window_found.config[i];
+        // the configuration has arrived once it can be read back
+        (void) c[0];
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);
+        ::munmap(registers, control_size);
     }
 
     void node_memory::barrier() noexcept

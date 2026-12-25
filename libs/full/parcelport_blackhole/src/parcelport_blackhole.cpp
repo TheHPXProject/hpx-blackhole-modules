@@ -89,18 +89,39 @@ struct hpx::traits::plugin_config_data<
         hpx::parcelset::policies::blackhole::node_memory::init(cfg.rtcfg_);
     }
     static constexpr void init(hpx::resource::partitioner&) noexcept {}
-    static constexpr void destroy() noexcept {}
+    // when the parcelport's factory is destroyed, after the runtime stopped
+    static void destroy() noexcept
+    {
+        hpx::parcelset::policies::blackhole::node_memory::finalize();
+    }
 
     static constexpr char const* call() noexcept
     {
         return
             // the number of nodes that take part, 0: don't use this parcelport
             "nodes = ${HPX_PARCELPORT_BLACKHOLE_NODES:0}\n"
-            // the number of this node, 0 to nodes - 1
+            // whether the host takes part (0 or 1), as the peer after the
+            // nodes
+            "host = ${HPX_PARCELPORT_BLACKHOLE_HOST:0}\n"
+            // the number of this peer: 0 to nodes - 1 on the nodes, nodes on
+            // the host
             "rank = ${HPX_PARCELPORT_BLACKHOLE_RANK:0}\n"
-            // /dev/bh-nodes or /dev/mem, empty: the first one if it exists.
-            // Anything else is the prefix of files used instead, for testing.
+            // On a node /dev/bh-nodes or /dev/mem, empty: the first one if it
+            // exists. On the host the card, /dev/tenstorrent/<n>, empty:
+            // /dev/tenstorrent/0. Anything else is the prefix of files used
+            // instead, for testing.
             "device = ${HPX_PARCELPORT_BLACKHOLE_DEVICE:}\n"
+            // the ordering of the host's writes into the nodes' memory: 0
+            // relaxed, 1 strict, 2 posted. Strict ordering limits the host's
+            // writes to about 0.17 GB/s, relaxed reaches 5.2 GB/s; with
+            // relaxed ordering the store fence before each counter still
+            // keeps it after the data.
+            "host_ordering = 0\n"
+            // the PCIe tile through which the nodes write into the host's
+            // memory: (19, 24) on production cards, whichever of the two
+            // PCIe tiles is active
+            "pcie_x = 19\n"
+            "pcie_y = 24\n"
             // 0: don't check the pages that arrive, for measurements only.
             // The checksum is what notices a page that was lost or torn on
             // its way through the windows, so leave it on otherwise.

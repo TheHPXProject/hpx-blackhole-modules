@@ -8,9 +8,9 @@
 #pragma once
 
 #include <hpx/config.hpp>
-#include <hpx/assert.hpp>
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/modules/errors.hpp>
 #include <hpx/modules/parcelport_mailbox.hpp>
 #include <hpx/modules/type_support.hpp>
 #include <hpx/parcelport_blackhole/device_memcpy.hpp>
@@ -25,7 +25,7 @@
 namespace hpx::parcelset::policies::blackhole {
 
     // What mailbox::mailbox_array needs: plain writes into the memory of the
-    // other node, see node_memory.
+    // other peer, a node or the host, see node_memory.
     class mailbox_transport
     {
     public:
@@ -34,6 +34,9 @@ namespace hpx::parcelset::policies::blackhole {
 
         // A page is written straight from the pieces of the message, without
         // a staging copy (put_words): the copy reads them before it returns.
+        // There are then no staging pages in the blocks either, which halves
+        // the mailboxes there; that matters on the host: its block is only
+        // 4 MB.
         static constexpr bool direct_tx = true;
 
         static constexpr std::size_t scratch_bytes(std::size_t) noexcept
@@ -47,7 +50,19 @@ namespace hpx::parcelset::policies::blackhole {
 
         unsigned char* allocate(mailbox::mailbox_layout const& layout)
         {
-            HPX_ASSERT(layout.bytes() <= node_memory::size);
+            // Every peer's mailboxes are at the same place in its block. This
+            // depends on the settings and the number of peers, so it is checked
+            // in every build: the mailboxes would reach past the end of a block
+            // otherwise.
+            if (layout.bytes() > node_memory::smallest_block())
+            {
+                HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                    "blackhole::mailbox_transport::allocate",
+                    "the mailboxes of {} peers need {} bytes, the smallest "
+                    "block has {}: use fewer slots or a smaller mtu",
+                    layout.num_pes, layout.bytes(),
+                    node_memory::smallest_block());
+            }
             node_memory::connect();
             return base_ = node_memory::block(layout.my_pe);
         }
@@ -144,7 +159,7 @@ namespace hpx::parcelset::policies::blackhole {
         {
             static int size() noexcept
             {
-                return num_nodes();
+                return num_peers();
             }
         };
         using mailbox_type = mailbox::mailbox_array<mailbox_transport>;
