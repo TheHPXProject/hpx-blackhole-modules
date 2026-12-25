@@ -43,6 +43,16 @@ parcelport. The parcelport is also left out without ``HPX_WITH_NETWORKING`` or
 HPX needs the option ``HPX_WITH_EXTERNAL_MODULES`` and the function
 ``hpx::atomic_thread_fence``.
 
+Build everything for the card's nodes with the vector extension of their X280
+cores, ``-march=rv64gcv``: HPX with the modules, and the applications. Put it
+into the toolchain file for the nodes (``CMAKE_C_FLAGS_INIT``,
+``CMAKE_CXX_FLAGS_INIT``) or into ``CMAKE_C_FLAGS`` and ``CMAKE_CXX_FLAGS``, for
+every build type. The parcelport copies with vector instructions when the
+compiler uses the extension, and with 8-byte stores otherwise, which makes it
+much slower; its configuration warns then. Code built with ``-march=rv64gcv``
+doesn't run on riscv64 cores without the vector extension (RVV 1.0). QEMU's user
+mode (8.2 and later) runs it.
+
 Programs for the Tensix cores need Tenstorrent's compiler `sfpi
 <https://github.com/tenstorrent/sfpi>`_. Set ``SFPI_ROOT`` if it isn't in
 ``/opt/tenstorrent/sfpi``. The CI uses version 8.6.0, the one of tt-metal
