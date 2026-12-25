@@ -862,23 +862,21 @@ namespace hpx::parcelset::policies::blackhole {
             // a run of the peer that hasn't been answered yet has greeted
             // this one
             std::uint64_t const theirs = get(control_at(mine, node).token);
-            // tokens_ is read by barrier() on another thread, see there
             if (theirs == 0 || theirs == get(tokens_[node]))
                 continue;
-            hpx::atomic_ref<std::uint64_t>(tokens_[node])
-                .store(theirs, std::memory_order_release);
-
-            // Greet it back, the settings first. It needs the token of this
-            // run to be a member, and the settings to tell why it isn't.
-            put(control_at(block, rank_).settings, settings_);
-            put(control_at(block, rank_).token, tokens_[rank_]);
 
             // The settings were written before its token, so they have
-            // arrived. With other settings it isn't answered: it stops (see
-            // connect), and is greeted again if it starts again.
+            // arrived. With other settings it isn't answered, only greeted
+            // back, so that it can tell why: it stops (see connect), and is
+            // greeted again if it starts again.
             if (uniform_check_ &&
                 get(control_at(mine, node).settings) != settings_)
             {
+                // tokens_ is read by barrier() on another thread, see there
+                hpx::atomic_ref<std::uint64_t>(tokens_[node])
+                    .store(theirs, std::memory_order_release);
+                put(control_at(block, rank_).settings, settings_);
+                put(control_at(block, rank_).token, tokens_[rank_]);
                 std::fprintf(stderr,
                     "blackhole: peer %zu: peer %zu has other settings "
                     "(%s, here: %s), it doesn't take part\n",
@@ -889,25 +887,30 @@ namespace hpx::parcelset::policies::blackhole {
                 continue;
             }
 
-            // An earlier run of the peer is over once a new one greets.
-            // TODO: reset the counters of the pair before the new run
-            // becomes a member (the next step); until then a peer that
-            // starts again while this one runs isn't supported.
+            // A new run of a peer this one has exchanged messages with: the
+            // earlier run is over. Its messages stop, and once none is in
+            // progress the mailbox resets the counters of the pair and makes
+            // it absent (parcelport_base::settle_membership). Until then the
+            // new run waits for its answer, and this looks again next time.
             member_state const state = members_->state(node);
             if (state == member_state::member ||
                 state == member_state::joining ||
                 state == member_state::leaving)
             {
                 members_->change(node, state, member_state::gone);
+                continue;
             }
-            if (members_->state(node) == member_state::gone)
-            {
-                members_->change(
-                    node, member_state::gone, member_state::absent);
-            }
+            if (state != member_state::absent)
+                continue;
 
-            // A member before it learns that it was answered, see connect.
+            // Absent, with nothing left of an earlier run: greet it back, the
+            // settings first, make it a member, and only then answer it, see
+            // connect. It writes nothing here before it has the answer.
+            hpx::atomic_ref<std::uint64_t>(tokens_[node])
+                .store(theirs, std::memory_order_release);
             members_->change(node, member_state::absent, member_state::joining);
+            put(control_at(block, rank_).settings, settings_);
+            put(control_at(block, rank_).token, tokens_[rank_]);
             members_->change(node, member_state::joining, member_state::member);
             put(control_at(block, rank_).echo, theirs);
         }
