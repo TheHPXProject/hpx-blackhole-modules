@@ -9,6 +9,33 @@ if(NOT (HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_BLACKHOLE))
   return()
 endif()
 
+# On the card's nodes, device_memcpy copies into the other nodes' memory with
+# the X280's vector instructions, as large transfers. Without the vector
+# extension it falls back to one 8-byte store at a time, which makes the
+# parcelport much slower (1d_stencil_8 on the host and four nodes takes more
+# than twice as long). The extension has to be on for everything built for the
+# nodes (-march=rv64gcv, see the README), so only warn here.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles(
+    "#if !defined(__riscv_vector)
+     #error no vector extension
+     #endif
+     int main() { return 0; }"
+    HPX_PARCELPORT_BLACKHOLE_HAVE_RISCV_VECTOR
+  )
+
+  if(NOT HPX_PARCELPORT_BLACKHOLE_HAVE_RISCV_VECTOR)
+    # hpx_warn puts a space between its arguments
+    hpx_warn(
+      "parcelport_blackhole: the compiler doesn't use the RISC-V vector"
+      "extension, device_memcpy falls back to 8-byte stores and the"
+      "parcelport is much slower. Build everything for the card's nodes"
+      "with -march=rv64gcv."
+    )
+  endif()
+endif()
+
 set(parcelport_blackhole_headers
     hpx/parcelport_blackhole/device_memcpy.hpp
     hpx/parcelport_blackhole/locality.hpp
