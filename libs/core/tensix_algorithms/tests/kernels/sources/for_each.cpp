@@ -50,6 +50,9 @@ void run_kernel(RUNTIME_PARAMETERS params)
     std::uint32_t const n = NUM_BLOCKS * NUM_TILES_IN_BLOCK * 1024;
 
     tensix::experimental::backend::init();
+    // the tile that iota loads, written by the program in HPX's
+    // executor; here by all three, with the same values
+    tensix::experimental::backend::write_lane_indices();
 
     // All three processors write the same values, and the unpacker starts after
     // TRISC1 and TRISC0 have read back their last one.

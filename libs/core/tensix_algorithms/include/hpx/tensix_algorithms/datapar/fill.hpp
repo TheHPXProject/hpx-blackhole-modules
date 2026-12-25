@@ -22,7 +22,8 @@ namespace tensix::experimental::datapar {
 
     /// Stores value to every element of [first, first + count): single
     /// elements until first is aligned for a tile (at most 3 floats), whole
-    /// tiles, then single elements for the rest. Returns first + count.
+    /// tiles, then the first elements of one more for the rest. Returns
+    /// first + count.
     template <typename T>
     T* fill_n(T* first, std::size_t count, T value)
     {
@@ -48,9 +49,12 @@ namespace tensix::experimental::datapar {
             }
         }
 
-        for (/**/; count != 0; --count)
+        if (count != 0)
         {
-            v1.copy_to(first++, element_aligned_tag{});
+            // a section of its own: one store of part of a tile in a section
+            tile const v(value);
+            v.copy_to_n(first, count);
+            first += count;
         }
 
         return first;

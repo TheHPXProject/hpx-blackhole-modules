@@ -27,7 +27,8 @@ namespace tensix::experimental::datapar {
 
         // The index of the first elements of all ranges for which pred is
         // true, or count. Tiles only if all other ranges are aligned for a tile
-        // where the first one is.
+        // where the first one is; the elements after the last whole tile are
+        // one more, of which only the lanes of the range count.
         template <typename Pred, typename T, typename... Ts>
         std::size_t find_index(std::size_t const count, Pred& pred,
             T const* first, Ts const*... others)
@@ -58,6 +59,15 @@ namespace tensix::experimental::datapar {
                             static_cast<std::size_t>(find_first_set(mask));
                     }
                 }
+
+                if (std::size_t const n = count - i; n != 0)
+                {
+                    auto const mask = first_lanes_of(
+                        convert_step_n(n, pred, first, others...), n);
+                    return any_of(mask) ?
+                        i + static_cast<std::size_t>(find_first_set(mask)) :
+                        count;
+                }
             }
 
             for (/**/; i != count; ++i)
@@ -69,7 +79,8 @@ namespace tensix::experimental::datapar {
         }
 
         // The index of the last element for which pred is true, or count: the
-        // same loop backwards.
+        // same loop backwards, which ends with the elements before the first
+        // whole tile, as one more tile if first is aligned for it.
         template <typename Pred, typename T>
         std::size_t find_last_index(
             std::size_t const count, Pred& pred, T const* const first)
@@ -99,6 +110,15 @@ namespace tensix::experimental::datapar {
                     return i - size +
                         static_cast<std::size_t>(find_last_set(mask));
                 }
+            }
+
+            if (i != 0 && is_tile_aligned(first))
+            {
+                T const* p = first;
+                auto const mask = first_lanes_of(convert_step_n(i, pred, p), i);
+                return any_of(mask) ?
+                    static_cast<std::size_t>(find_last_set(mask)) :
+                    count;
             }
 
             for (/**/; i != 0; --i)

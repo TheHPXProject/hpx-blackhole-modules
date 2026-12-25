@@ -43,6 +43,11 @@ inline std::uint32_t unp_cfg_context = 0;
 inline std::uint32_t pack_sync_tile_dst_ptr = 0;
 inline std::uint32_t math_sync_tile_dst_index = 0;
 
+static_assert(TENSIX_SIMD_LANE_INDEX_ADDRESS ==
+        hpx::tensix::experimental::lane_index_address &&
+    TENSIX_SIMD_PARTIAL_TILE_ADDRESS ==
+        hpx::tensix::experimental::partial_tile_address);
+
 namespace hpx::tensix::experimental {
 
     namespace detail {
@@ -56,6 +61,7 @@ namespace hpx::tensix::experimental {
         {
             if constexpr (COMPILE_FOR_TRISC == 0)
             {
+                ::tensix::experimental::backend::write_lane_indices();
                 device_setup();
                 clear_trisc_soft_reset();
             }

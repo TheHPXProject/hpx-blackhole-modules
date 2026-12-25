@@ -34,7 +34,8 @@ namespace tensix::experimental::datapar {
 
         // Tiles only if all other ranges are aligned for a tile where the first
         // one is. With init if has_init, else starting with the first element
-        // (count isn't 0 then), see reduce_loop.
+        // (count isn't 0 then), and the elements after the last whole tile as
+        // one more tile, see reduce_loop.
         template <typename T, typename Op, typename Convert, typename T1,
             typename... Ts>
         T transform_reduce_loop(std::size_t count, T init, bool const has_init,
@@ -62,7 +63,8 @@ namespace tensix::experimental::datapar {
                 step1();
             }
 
-            if (count >= size && (is_tile_aligned(others) && ...))
+            bool const tiles = (is_tile_aligned(others) && ...);
+            if (tiles && count >= size)
             {
                 auto const pack_op = pack_operation<T>(op);
                 tile acc = stepv();
@@ -71,7 +73,27 @@ namespace tensix::experimental::datapar {
                     acc = pack_op(acc, stepv());
                 }
 
+                if (count != 0)
+                {
+                    // one statement each: the tiles that live at once fit
+                    // into the four of Dst
+                    tile const last = pack_op(
+                        acc, convert_step_n(count, convert, first, others...));
+                    acc = choose_first_lanes(count, last, acc);
+                    count = 0;
+                }
+
                 combine(tensix::experimental::reduce(acc, op));
+            }
+            else if constexpr (has_reduce_kernel_v<Op, T>)
+            {
+                if (tiles && count != 0)
+                {
+                    combine(reduce_lanes(
+                        tile(convert_step_n(count, convert, first, others...)),
+                        count, op));
+                    count = 0;
+                }
             }
 
             for (/**/; count != 0; --count)

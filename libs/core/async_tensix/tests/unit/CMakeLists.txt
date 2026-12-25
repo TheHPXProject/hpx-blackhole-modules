@@ -28,6 +28,15 @@ foreach(test ${tests} ${host_tests})
   add_hpx_unit_test("modules.async_tensix" ${test} ${${test}_PARAMETERS})
 endforeach()
 
+# The ends of the commands read from the mailbox, without completion reports
+add_hpx_unit_test(
+  "modules.async_tensix" tensix_executor_mailbox
+  EXECUTABLE tensix_executor
+  PSEUDO_DEPS_NAME tensix_executor
+  THREADS_PER_LOCALITY 4
+  ARGS --hpx:ini=hpx.tensix.completion_reports!=0
+)
+
 # The same with values configured for the Tensix cores
 add_hpx_unit_test(
   "modules.async_tensix" tensix_chunking_costs_configured

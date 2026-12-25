@@ -15,7 +15,9 @@
 /// one accumulator tile, op(acc, tile), and reduces that once at the end:
 /// reduce(acc, op) of the tile pack, an SFPU reduction for std::plus<>, lane
 /// by lane for other operations. The elements before the first aligned tile
-/// and after the last one are combined one by one, on all three processors.
+/// are combined one by one, on all three processors; those after the last
+/// whole tile are one more tile, of which the lanes past the range keep the
+/// accumulator (see valid_lanes of the tile pack).
 /// The order of the operations differs from HPX's loop, as HPX's reduce
 /// allows: op has to be associative and commutative.
 
@@ -35,6 +37,10 @@ namespace tensix::experimental::datapar {
         // init if has_init, else starting with the first of them (count isn't
         // 0 then): the first aligned tile starts the accumulator tile, so a
         // range that begins at a tile has no elements one by one before it.
+        // The elements after the last whole tile are one more tile, of which
+        // the lanes past the range keep the accumulator. Without whole tiles
+        // they are reduced as a tile if op has a kernel, else one by one,
+        // which is cheaper than op on the lanes of a tile.
         template <typename T, typename Op>
         T reduce_loop(T const* first, std::size_t count, T init,
             bool const has_init, Op& op)
@@ -66,7 +72,28 @@ namespace tensix::experimental::datapar {
                     first += size;
                 }
 
+                if (count != 0)
+                {
+                    // one statement each: the tiles that live at once fit
+                    // into the four of Dst
+                    tile const last =
+                        pack_op(acc, tile(first, count, vector_aligned_tag{}));
+                    acc = choose_first_lanes(count, last, acc);
+                    first += count;
+                    count = 0;
+                }
+
                 combine(tensix::experimental::reduce(acc, op));
+            }
+            else if constexpr (has_reduce_kernel_v<Op, T>)
+            {
+                if (count != 0)
+                {
+                    combine(reduce_lanes(
+                        tile(first, count, vector_aligned_tag{}), count, op));
+                    first += count;
+                    count = 0;
+                }
             }
 
             for (/**/; count != 0; --count)

@@ -115,6 +115,40 @@ namespace hpx::tensix::experimental {
             return *pointer<std::uint32_t>(0xffb00000);
         }
 
+        // The completion reports, see completion_report. A report goes to
+        // the memory of a node (an L2CPU), above 4 GB. Its source is a word
+        // of its own, at the place within 64 bytes of the target, and isn't
+        // written again before the report has arrived. Nothing waits for the
+        // arrival but the next report and the next copy, which would
+        // otherwise take the report's acknowledgement for its own.
+        static void begin_reports()
+        {
+            report_pending() = 0;
+        }
+
+        static void report(completion_report const& to, std::uint32_t value)
+        {
+            wait_for_report();
+            std::uint32_t const from = report_source_address + to.low % 64;
+            *pointer<std::uint32_t volatile>(from) = value;
+            report_arrival() =
+                send_write(to.position, to.low, to.high, from, 4) + 1;
+            report_pending() = 1;
+        }
+
+        static void wait_for_report()
+        {
+            if (report_pending() == 0)
+                return;
+            auto* const niu =
+                pointer<detail::network_interface volatile>(0xffb20000);
+            while (static_cast<std::int32_t>(
+                       niu->acknowledged_writes - report_arrival()) < 0)
+            {
+            }
+            report_pending() = 0;
+        }
+
         // Copy words to another core, and wait until they are there.
         static void copy_to_core(std::uint32_t const position, std::uint32_t to,
             std::uint32_t from, std::uint32_t bytes)
@@ -148,8 +182,23 @@ namespace hpx::tensix::experimental {
         }
 
     private:
-        // at most 16384 bytes, but not 0
-        static void send(std::uint32_t const position, std::uint32_t const to,
+        // The state of the reports, in the local memory of the processor next
+        // to origin(): whether one hasn't arrived yet, and the count of
+        // acknowledged writes once it has
+        static std::uint32_t& report_pending()
+        {
+            return *pointer<std::uint32_t>(0xffb00004);
+        }
+        static std::uint32_t& report_arrival()
+        {
+            return *pointer<std::uint32_t>(0xffb00008);
+        }
+
+        // Sends an acknowledged write of at most 16384 bytes, but not 0,
+        // without waiting for it. Returns the count of acknowledged writes
+        // before it.
+        static std::uint32_t send_write(std::uint32_t const position,
+            std::uint32_t const to, std::uint32_t const to_high,
             std::uint32_t const from, std::uint32_t const bytes)
         {
             // A fence only sends the values on their way to the memory, from
@@ -170,14 +219,26 @@ namespace hpx::tensix::experimental {
             niu->source_address_high = 0;
             niu->source_position = niu->own_position & 0xfff;
             niu->target_address = to;
-            niu->target_address_high = 0;
+            niu->target_address_high = to_high;
             niu->target_position = position;
             niu->tag = 0;
             niu->control = detail::network_interface::write;
             niu->bytes = bytes;
             niu->send = 1;
+            return before;
+        }
+
+        // the same, and waits until the words are in the other core's memory
+        static void send(std::uint32_t const position, std::uint32_t const to,
+            std::uint32_t const from, std::uint32_t const bytes)
+        {
+            wait_for_report();
+            std::uint32_t const before =
+                send_write(position, to, 0, from, bytes);
 
             // the other core answers once the words are in its memory
+            auto* const niu =
+                pointer<detail::network_interface volatile>(0xffb20000);
             while (niu->acknowledged_writes == before)
             {
             }
@@ -273,7 +334,9 @@ namespace hpx::tensix::experimental {
     ///
     /// \param env      has fence(), which orders memory accesses and forgets
     ///                 cached values, cycles(), a clock, pointer<T>(address),
-    ///                 and copy_to_core, see halo_copies
+    ///                 copy_to_core, see halo_copies, and begin_reports(),
+    ///                 report(completion_report, value) and
+    ///                 wait_for_report(), see completion_report
     /// \param handler  called as handler(env, command) for each command. Runs
     ///                 the kernel, and returns false if it doesn't know it
     template <typename Environment, typename Handler>
@@ -287,6 +350,9 @@ namespace hpx::tensix::experimental {
         bool failed = false;
         box->completed = 0;
         box->cycles = 0;
+        env.begin_reports();
+        completion_report const report{
+            box->report.position, box->report.low, box->report.high};
         env.fence();
         box->started = mailbox::ready;
 
@@ -316,9 +382,16 @@ namespace hpx::tensix::experimental {
             }
 
             env.fence();    // write the counter after the results
-            box->completed = detail::make_completed(++completed, failed);
+            std::uint32_t const value =
+                detail::make_completed(++completed, failed);
+            box->completed = value;
+            if (report.position != 0)
+                env.report(report, value);
             if (stop)
+            {
+                env.wait_for_report();
                 return;
+            }
         }
     }
 

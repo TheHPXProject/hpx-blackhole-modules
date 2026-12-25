@@ -99,6 +99,13 @@ def run(kernel, operation, control, dimensions, dest_sync):
             params.DEST_SYNC(dest_sync),
             DEFINE("TEST_OPERATION", operation),
             DEFINE("TEST_CONTROL", int(control)),
+            # the tile of lane indices and the scratch tile of partial tiles,
+            # whose places in HPX's programs hold TRISC1's code here: after
+            # the device print buffer (0x15000 to 0x19000), away from the end
+            # of the free memory under the runtime arguments (0x20000), as a
+            # store of part of a tile at 0x1EFF0 or above spoils the run
+            DEFINE("TENSIX_SIMD_LANE_INDEX_ADDRESS", 0x1A000),
+            DEFINE("TENSIX_SIMD_PARTIAL_TILE_ADDRESS", 0x1B000),
         ],
         runtimes=[
             params.TILE_COUNT(tiles),

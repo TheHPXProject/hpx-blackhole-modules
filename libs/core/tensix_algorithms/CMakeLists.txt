@@ -72,5 +72,5 @@ add_hpx_module(
     hpx_tensix_execution
     hpx_thread_support
     hpx_timing
-  CMAKE_SUBDIRS examples tests
+  CMAKE_SUBDIRS examples tests tuner
 )

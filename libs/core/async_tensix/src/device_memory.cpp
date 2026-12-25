@@ -23,6 +23,8 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -92,6 +94,11 @@ namespace hpx::tensix::experimental {
     std::uint32_t device_memory::data_end() const noexcept
     {
         return l1_size;
+    }
+
+    completion_slot device_memory::completion_reports()
+    {
+        return {};
     }
 
     ///////////////////////////////////////////////////////////////////////////
@@ -192,6 +199,65 @@ namespace hpx::tensix::experimental {
             check_l2cpu(memory);
             detail::check_position(x, y);
         }
+
+        // The L2CPUs are all in column 8 of the network; their rows in the
+        // order of the nodes of tt-bh-linux, and where the 16 MB block of each
+        // node is in its own memory, cacheable (as in bh_nodes.c and in the
+        // Blackhole parcelport)
+        constexpr unsigned l2cpu_x = 8;
+        constexpr unsigned l2cpu_y[] = {3, 9, 5, 7};
+        constexpr std::uint64_t node_block[] = {
+            0x40012ea00000, 0x40012ea00000, 0x4000aea00000, 0x40012ea00000};
+        constexpr std::uint64_t block_size = 16 * 1024 * 1024;
+
+        // The same memory without caches is this much lower. The completion
+        // reports use the last 64 KB of the block, which the parcelport
+        // doesn't, one word for each Tensix core.
+        constexpr std::uint64_t uncached_alias = 0x400000000000;
+        constexpr std::uint64_t report_area = block_size - 0x10000;
+        static_assert(detail::l1_windows * 4 <= 4096);
+
+        // The node of the L2CPU whose network interface has the registers r
+        unsigned node_of(word* const r)
+        {
+            // the position of this tile: x in bits 0 to 5, y in bits 6 to 11
+            std::uint32_t const position = r[detail::node_id / 4];
+            unsigned const x = position & 0x3f;
+            unsigned const y = position >> 6 & 0x3f;
+            auto const* const row =
+                std::find(std::begin(l2cpu_y), std::end(l2cpu_y), y);
+            if (x != l2cpu_x || row == std::end(l2cpu_y))
+            {
+                HPX_THROW_EXCEPTION(hpx::error::kernel_error,
+                    "tensix::card_node",
+                    "this L2CPU has an unexpected position on the network: "
+                    "({}, {})",
+                    x, y);
+            }
+            return static_cast<unsigned>(row - std::begin(l2cpu_y));
+        }
+
+        // Whether Linux leaves the block at address alone, as the parcelport
+        // checks it: address and size in the device tree, big-endian
+        bool block_is_reserved(std::uint64_t const address)
+        {
+            std::string expected(16, '\0');
+            std::generate(
+                expected.begin(), expected.end(), [&, i = 0]() mutable {
+                    std::uint64_t const value = i < 8 ? address : block_size;
+                    int const shift = 56 - 8 * (i++ % 8);
+                    return static_cast<char>(value >> shift);
+                });
+
+            std::ostringstream name;
+            name << "/proc/device-tree/reserved-memory/memory@" << std::hex
+                 << address;
+            std::ifstream reg(name.str() + "/reg", std::ios::binary);
+            std::string const found((std::istreambuf_iterator<char>(reg)),
+                std::istreambuf_iterator<char>());
+            return found == expected &&
+                std::ifstream(name.str() + "/no-map").good();
+        }
     }    // namespace
 
     ///////////////////////////////////////////////////////////////////////////
@@ -199,30 +265,10 @@ namespace hpx::tensix::experimental {
     {
         check_platform();
 
-        // The L2CPUs are all in column 8 of the network; their rows in the
-        // order of the nodes of tt-bh-linux (as in bh_nodes.c and in the
-        // Blackhole parcelport)
-        constexpr unsigned l2cpu_x = 8;
-        constexpr unsigned l2cpu_y[] = {3, 9, 5, 7};
-
         file const memory("/dev/mem");
         mapping const niu(memory, own_niu, 4096);
-        word* const r = niu.get();
-        check_l2cpu(r);
-
-        // the position of this tile: x in bits 0 to 5, y in bits 6 to 11
-        std::uint32_t const position = r[detail::node_id / 4];
-        unsigned const x = position & 0x3f;
-        unsigned const y = position >> 6 & 0x3f;
-        for (unsigned node = 0; node != std::size(l2cpu_y); ++node)
-        {
-            if (x == l2cpu_x && y == l2cpu_y[node])
-                return node;
-        }
-
-        HPX_THROW_EXCEPTION(hpx::error::kernel_error, "tensix::card_node",
-            "this L2CPU has an unexpected position on the network: ({}, {})", x,
-            y);
+        check_l2cpu(niu.get());
+        return node_of(niu.get());
     }
 
     ///////////////////////////////////////////////////////////////////////////
@@ -284,12 +330,45 @@ namespace hpx::tensix::experimental {
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
         }
 
+        // The word of this core in the node's area for completion reports,
+        // and where the core writes to it
+        completion_slot report_slot()
+        {
+            if (!report_page)
+            {
+                mapping const niu(memory, own_niu, 4096);
+                unsigned const node = node_of(niu.get());
+                if (!block_is_reserved(node_block[node]))
+                    return {};
+
+                unsigned const x = position & 0x3f;
+                unsigned const y = position >> 6;
+                std::uint64_t const address = node_block[node] -
+                    uncached_alias + report_area +
+                    4 * (detail::l1_window(x, y) - detail::first_l1_window);
+                report_page.emplace(
+                    memory, address & ~std::uint64_t(4095), 4096);
+                report.target = {l2cpu_x | l2cpu_y[node] << 6,
+                    static_cast<std::uint32_t>(address),
+                    static_cast<std::uint32_t>(address >> 32)};
+                report.word = report_page->get() + address % 4096 / 4;
+            }
+
+            // Nothing writes to it, as the core's processors are held, and
+            // no other process of this node has the core.
+            *const_cast<word*>(report.word) = 0;
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            return report;
+        }
+
         std::vector<std::uint32_t> program;
         std::uint32_t position;
         file memory;
         detail::core_lock lock;    // released after the windows below
         shared_registers registers;
         window l1;
+        std::optional<mapping> report_page;
+        completion_slot report;
     };
 
     card_memory::card_memory(
@@ -336,5 +415,10 @@ namespace hpx::tensix::experimental {
     std::uint32_t card_memory::position() const noexcept
     {
         return data_->position;
+    }
+
+    completion_slot card_memory::completion_reports()
+    {
+        return data_->report_slot();
     }
 }    // namespace hpx::tensix::experimental

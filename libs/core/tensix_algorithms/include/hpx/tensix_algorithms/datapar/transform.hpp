@@ -84,13 +84,40 @@ namespace tensix::experimental::datapar {
             first2 += tile2::size();
             dest += tile1::size();
         }
+
+        // the first n elements of a tile of each range (the last ones): only
+        // they are stored to dest
+        template <typename T, typename U, typename F>
+        void transform_stepn(
+            T const*& first, std::size_t const n, U*& dest, F& f)
+        {
+            simd<T, simd_abi::tile> const v(first, n, vector_aligned_tag{});
+            auto const& r = f(v);
+            r.copy_to_n(dest, n);
+            first += n;
+            dest += n;
+        }
+
+        template <typename T1, typename T2, typename U, typename F>
+        void transform_stepn(T1 const*& first1, std::size_t const n,
+            T2 const*& first2, U*& dest, F& f)
+        {
+            simd<T1, simd_abi::tile> const v1(first1, n, vector_aligned_tag{});
+            simd<T2, simd_abi::tile> const v2(first2, n, vector_aligned_tag{});
+            auto const& r = f(v1, v2);
+            r.copy_to_n(dest, n);
+            first1 += n;
+            first2 += n;
+            dest += n;
+        }
     }    // namespace detail
 
     /// Stores f(pack) for every element of [first, first + count) to dest:
     /// single elements until first is aligned for a tile (at most 3 floats),
-    /// whole tiles if dest is aligned as well, then single elements for the
-    /// rest. Where first and dest are aligned differently, every element is
-    /// done alone: the unpacker and the packer take only aligned tiles.
+    /// whole tiles if dest is aligned as well, then one tile of the rest, of
+    /// which only the elements of the range are stored. Where first and dest
+    /// are aligned differently, every element is done alone: the unpacker and
+    /// the packer take only aligned tiles.
     /// Returns the ends of both ranges, as HPX's loop does.
     template <typename T, typename U, typename F>
     in_out_result<T const*, U*> transform_n(
@@ -108,6 +135,12 @@ namespace tensix::experimental::datapar {
             for (/**/; count >= size; count -= size)
             {
                 detail::transform_stepv(first, dest, f);
+            }
+
+            if (count != 0)
+            {
+                detail::transform_stepn(first, count, dest, f);
+                count = 0;
             }
         }
 
@@ -139,6 +172,12 @@ namespace tensix::experimental::datapar {
             for (/**/; count >= size; count -= size)
             {
                 detail::transform_stepv(first1, first2, dest, f);
+            }
+
+            if (count != 0)
+            {
+                detail::transform_stepn(first1, count, first2, dest, f);
+                count = 0;
             }
         }
 

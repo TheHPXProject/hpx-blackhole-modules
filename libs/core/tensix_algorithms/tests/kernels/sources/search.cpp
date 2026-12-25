@@ -57,6 +57,9 @@ void run_kernel(RUNTIME_PARAMETERS params)
     std::uint32_t const n = num_tiles * 1024;
 
     te::backend::init();
+    // the tile that iota loads, written by the program in HPX's
+    // executor; here by all three, with the same values
+    te::backend::write_lane_indices();
 
     if (num_tiles < 2 || (n & (n - 1)) != 0 ||
         buffer_A[1] - buffer_A[0] != 4096 ||

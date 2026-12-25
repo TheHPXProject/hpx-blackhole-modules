@@ -101,7 +101,10 @@ struct hpx::traits::plugin_config_data<
             // /dev/bh-nodes or /dev/mem, empty: the first one if it exists.
             // Anything else is the prefix of files used instead, for testing.
             "device = ${HPX_PARCELPORT_BLACKHOLE_DEVICE:}\n"
-            "checksum = 1\n"
+            // 0: don't check the pages that arrive, for measurements only.
+            // The checksum is what notices a page that was lost or torn on
+            // its way through the windows, so leave it on otherwise.
+            "checksum = ${HPX_PARCELPORT_BLACKHOLE_CHECKSUM:1}\n"
             // all nodes compare their settings when they start
             "uniform_check = 1\n"
             "worker_progress = 1\n"
