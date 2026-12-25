@@ -32,10 +32,12 @@ namespace hpx::parcelset::policies::blackhole {
         static constexpr char const* name = "blackhole";
         static constexpr bool report_stalls = false;
 
-        // The pages a message is staged in are copied from with plain reads,
-        // they can be in ordinary memory. That halves the mailboxes in the
-        // blocks, which matters on the host: its block is only 4 MB.
-        static constexpr bool private_tx = true;
+        // A page is written straight from the pieces of the message, without
+        // a staging copy (put_words): the copy reads them before it returns.
+        // There are then no staging pages in the blocks either, which halves
+        // the mailboxes there; that matters on the host: its block is only
+        // 4 MB.
+        static constexpr bool direct_tx = true;
 
         static constexpr std::size_t scratch_bytes(std::size_t) noexcept
         {
@@ -97,6 +99,19 @@ namespace hpx::parcelset::policies::blackhole {
                 // whole words: every access is a packet of its own.
                 device_memcpy(
                     transport_.remote(dst_, to), from, (count + 7) / 8 * 8);
+            }
+
+            // n aligned words to the address to in a page. The mailbox array
+            // writes a page from the pieces of a message with these
+            // (put_page_words): it gathers short runs and hands over long
+            // aligned ones where they are, so that only whole words are
+            // written, in as few writes as possible, since every write
+            // through the window is a transfer of its own. A page shorter
+            // than its buffer, header included, is one write, as by put_page.
+            void put_words(std::size_t, unsigned char* const to,
+                std::uint64_t const* const words, std::size_t const n) noexcept
+            {
+                device_memcpy(transport_.remote(dst_, to), words, n * 8);
             }
 
             void publish(std::size_t, std::uint32_t* const counter,

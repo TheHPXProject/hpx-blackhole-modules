@@ -147,6 +147,7 @@ namespace hpx::tensix::experimental {
         };
 
         std::uint32_t read_word(std::size_t offset);
+        std::uint32_t read_completed();
         void send();
         void poll(std::vector<finished>& done);
         void fail_all(std::vector<finished>& done);
@@ -161,6 +162,9 @@ namespace hpx::tensix::experimental {
         std::deque<running> active_;        // in the ring
         std::deque<invocation> waiting_;    // for room in the ring
         std::exception_ptr error_;
+
+        // see device_memory::completion_reports
+        std::uint32_t const volatile* report_ = nullptr;
 
         // for the timeout, see poll
         std::uint32_t idle_polls_ = 0;

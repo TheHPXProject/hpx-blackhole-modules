@@ -302,6 +302,29 @@ The first run downloads the harness, its compiler and its Python packages to the
 given directory, about 1.5 GB. The arguments after it go to ``pytest``; for
 instance ``-k reduce`` selects kernels.
 
+Tuning the cost of a core
+=========================
+
+How many cores a loop runs on is chosen by HPX's ``task_size_chunk_size``,
+which weighs the work of the loop against what each core costs it:
+``hpx.task_size_chunk_size.tensix.core_cost_ns`` (2800 by default, the
+module's measurement on the card). With ``HPX_WITH_TUNING_TOOL=ON`` the module
+adds the area ``--tensix`` to ``hpx_tune``, which measures that cost on the
+card this Linux runs on and writes it into the tool's file:
+
+.. code-block:: shell-session
+
+    $ hpx_tune --tensix --tensix-node=1 -o tensix.ini
+    $ my_application --hpx:config=tensix.ini
+
+The area starts ``tensix_launch_costs``, a program of the module next to
+``hpx_tune``, which times ``hpx::copy`` with one tile per core on 1, 2, 4, 8,
+16 and 30 cores (``--tensix-cores``); the slope of a line through the times is
+the cost of a core. With ``--tensix-on=thread`` or ``ttsim`` the area measures
+but writes nothing, as those times say nothing about the card.
+``hpx_tune --tensix --check=tensix.ini`` checks that ``tensix_executor``, started
+with the file, has the value the file gives.
+
 Example
 =======
 

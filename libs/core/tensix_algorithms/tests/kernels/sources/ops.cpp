@@ -137,6 +137,9 @@ void run_kernel(RUNTIME_PARAMETERS params)
     std::uint32_t const num_tiles = NUM_BLOCKS * NUM_TILES_IN_BLOCK;
 
     te::backend::init();
+    // the tile that iota loads, written by the program in HPX's
+    // executor; here by all three, with the same values
+    te::backend::write_lane_indices();
     // The harness's values are all positive: the checks use two tiles of them
     // moved to both sides of 0, kept in the output buffer until the end. All
     // three processors write the same values; the unpacker starts after

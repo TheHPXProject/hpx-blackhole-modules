@@ -40,6 +40,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -430,6 +431,14 @@ namespace tensix::experimental {
             copy_from(ptr, f);
         }
 
+        // the first n elements, see copy_from_n
+        template <typename U>
+        TENSIX_SIMD_INLINE simd(
+            U const* ptr, std::size_t n, vector_aligned_tag) noexcept
+        {
+            copy_from_n(ptr, n);
+        }
+
         // a copy needs its own slot and an SFPU pass; a move takes the slot
         TENSIX_SIMD_INLINE simd(simd const& rhs) noexcept
         {
@@ -460,6 +469,32 @@ namespace tensix::experimental {
         {
             static_assert(std::is_same_v<U, T>, "prototype: no conversions");
             backend::store(s_.get(), ptr);
+        }
+
+        // The first n elements (n <= size()), for the last tile of a range;
+        // aligned as for vector_aligned. The other lanes are unspecified: on
+        // the device the unpacker reads the whole tile, what follows the
+        // range in L1 (see valid_lanes).
+        template <typename U>
+        TENSIX_SIMD_INLINE void copy_from_n(
+            U const* ptr, std::size_t n) noexcept
+        {
+            static_assert(std::is_same_v<U, T>, "prototype: no conversions");
+            backend::load_n(s_.get(), ptr, n);
+        }
+
+        // Stores the first n lanes (0 < n <= size()) to the first n elements
+        // at ptr, and nothing after them. On the device the packer writes a
+        // tile elsewhere, of which TRISC2 copies the n elements at the end of
+        // the section: one such store in a section.
+        template <typename U>
+        TENSIX_SIMD_INLINE void copy_to_n(U* ptr, std::size_t n) const noexcept
+        {
+            static_assert(std::is_same_v<U, T>, "prototype: no conversions");
+            if (n == size())
+                backend::store(s_.get(), ptr);
+            else
+                backend::store_n(s_.get(), ptr, n);
         }
 
         // EXPENSIVE: one lane into the control flow of all three processors
@@ -669,6 +704,12 @@ namespace tensix::experimental {
           : v_(*p)
         {
         }
+        template <typename U, typename Flag,
+            typename = std::enable_if_t<is_simd_flag_type_v<Flag>>>
+        simd(U const* p, std::size_t, Flag) noexcept
+          : v_(*p)
+        {
+        }
         template <typename U, typename Flag>
         void copy_from(U const* p, Flag) noexcept
         {
@@ -676,6 +717,18 @@ namespace tensix::experimental {
         }
         template <typename U, typename Flag>
         void copy_to(U* p, Flag) const noexcept
+        {
+            backend::scalar_store(p, v_);
+        }
+        // the same, for the loops that take a tile and a scalar pack alike (n
+        // is 1)
+        template <typename U>
+        void copy_from_n(U const* p, std::size_t) noexcept
+        {
+            v_ = *p;
+        }
+        template <typename U>
+        void copy_to_n(U* p, std::size_t) const noexcept
         {
             backend::scalar_store(p, v_);
         }
@@ -942,6 +995,16 @@ namespace tensix::experimental {
     }
 
     ///////////////////////////////////////////////////////////////////////////
+    // The lanes of the first n elements of a tile loaded by copy_from_n: the
+    // lane indices below n (n <= size())
+    template <typename T>
+    TENSIX_SIMD_INLINE simd_mask<T, simd_abi::tile> valid_lanes(
+        std::size_t n) noexcept
+    {
+        return simd<T, simd_abi::tile>::iota() < static_cast<T>(n);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////
     // selection: an SFPU pass with v_if on the mask
     template <typename T>
     TENSIX_SIMD_INLINE simd<T, simd_abi::tile> choose(
@@ -954,6 +1017,27 @@ namespace tensix::experimental {
         backend::select(r.native(), msk.native(), t.native(), f.native());
         return r;
     }
+
+    // The lanes of x below n and those of others from n on, and the lanes of
+    // m below n: for the last tile of a range, loaded by copy_from_n (see
+    // valid_lanes). Out of line, so that the loops of all algorithms share
+    // them: a compute processor has 32 KB for its code.
+    template <typename T>
+    __attribute__((noinline)) simd<T, simd_abi::tile> choose_first_lanes(
+        std::size_t n, simd<T, simd_abi::tile> const& x,
+        simd<T, simd_abi::tile> const& others) noexcept
+    {
+        auto const valid = valid_lanes<T>(n);
+        return choose(valid, x, others);
+    }
+    template <typename T>
+    __attribute__((noinline)) simd_mask<T, simd_abi::tile> first_lanes_of(
+        simd_mask<T, simd_abi::tile> const& m, std::size_t n) noexcept
+    {
+        auto const valid = valid_lanes<T>(n);
+        return m && valid;
+    }
+
     template <typename T>
     TENSIX_SIMD_INLINE void mask_assign(simd_mask<T, simd_abi::tile> const& msk,
         simd<T, simd_abi::tile>& v, simd<T, simd_abi::tile> const& val) noexcept
@@ -1170,6 +1254,49 @@ namespace tensix::experimental {
             return r;
         }
     }
+    // The operations for which the SFPU reduces a tile, and the value that
+    // leaves the others alone
+    template <typename Op, typename T>
+    inline constexpr bool has_reduce_kernel_v =
+        std::is_same_v<Op, std::plus<>> || std::is_same_v<Op, std::plus<T>> ||
+        std::is_same_v<Op, std::multiplies<>> ||
+        std::is_same_v<Op, std::multiplies<T>> || std::is_same_v<Op, minimum> ||
+        std::is_same_v<Op, maximum>;
+
+    template <typename T, typename Op>
+    constexpr T reduce_identity() noexcept
+    {
+        static_assert(has_reduce_kernel_v<Op, T>);
+        if constexpr (std::is_same_v<Op, minimum>)
+            return std::numeric_limits<T>::infinity();
+        else if constexpr (std::is_same_v<Op, maximum>)
+            return -std::numeric_limits<T>::infinity();
+        else if constexpr (std::is_same_v<Op, std::multiplies<>> ||
+            std::is_same_v<Op, std::multiplies<T>>)
+            return T(1);
+        else
+            return T(0);
+    }
+
+    // The first n lanes (0 < n <= size()), of a tile loaded by copy_from_n:
+    // the other lanes take the identity of op first. Only for the operations
+    // that have a kernel: any other one is cheaper on the elements themselves.
+    template <typename T, typename Op>
+    TENSIX_SIMD_INLINE T reduce_lanes(
+        simd<T, simd_abi::tile> const& x, std::size_t n, Op op) noexcept
+    {
+        static_assert(has_reduce_kernel_v<Op, T>,
+            "reduce_lanes: only for the operations that have a kernel");
+        if (n == tile_size)
+            return tensix::experimental::reduce(x, op);
+
+        // the identity dies before the reduction, which needs a slot for its
+        // copy of the tile
+        auto const chosen = choose_first_lanes(
+            n, x, simd<T, simd_abi::tile>(reduce_identity<T, Op>()));
+        return tensix::experimental::reduce(chosen, op);
+    }
+
     template <typename T>
     TENSIX_SIMD_INLINE T hmin(simd<T, simd_abi::tile> const& x) noexcept
     {

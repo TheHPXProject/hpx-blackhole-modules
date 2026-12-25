@@ -54,6 +54,9 @@ void run_kernel(RUNTIME_PARAMETERS params)
     std::uint32_t const num_tiles = NUM_BLOCKS * NUM_TILES_IN_BLOCK;
 
     tensix::experimental::backend::init();
+    // the tile that iota loads, written by the program in HPX's
+    // executor; here by all three, with the same values
+    tensix::experimental::backend::write_lane_indices();
 
     auto const* const a = reinterpret_cast<float const*>(buffer_A[0]);
     auto* const r = reinterpret_cast<float*>(buffer_Res[0]);
