@@ -4,7 +4,7 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-set(tests device_memcpy remote_actions)
+set(tests device_memcpy fast_path remote_actions)
 
 foreach(test ${tests})
   set(sources blackhole_${test}.cpp)
@@ -53,5 +53,16 @@ if(HPX_WITH_PARCELPORT_TCP)
     PARCELPORTS tcp
     ARGS ${files} --hpx:ini=hpx.parcel.blackhole.sendimm=0
          --hpx:ini=hpx.parcel.blackhole.checksum=0
+  )
+
+  # parcels that need no preprocessing take the fast path with the setting
+  # hpx.parcel.fast_path at its default (-1)
+  add_hpx_unit_test(
+    "modules.parcelport_blackhole" blackhole_fast_path
+    LOCALITIES 2
+    THREADS_PER_LOCALITY 2
+    PARCELPORTS tcp
+    ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_fast_path"
+         --hpx:ini=hpx.parcel.fast_path!=-1
   )
 endif()
