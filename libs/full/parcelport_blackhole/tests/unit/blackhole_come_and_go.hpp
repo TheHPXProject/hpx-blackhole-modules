@@ -1,0 +1,154 @@
+//  Copyright (c) 2026 TheHPXProject
+//
+//  SPDX-License-Identifier: BSL-1.0
+//  Distributed under the Boost Software License, Version 1.0. (See accompanying
+//  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+// What the test blackhole_come_and_go and its worker share: the actions that
+// each of them calls on the other, and the settings of the Blackhole
+// parcelport. Both programs include this, so both register the same actions.
+
+#pragma once
+
+#include <hpx/config.hpp>
+
+#include <hpx/hpx.hpp>
+#include <hpx/hpx_init.hpp>
+#include <hpx/modules/parcelset.hpp>
+#include <hpx/modules/runtime_distributed.hpp>
+#include <hpx/modules/testing.hpp>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <numeric>
+#include <string>
+#include <string_view>
+#include <vector>
+
+inline std::vector<std::uint32_t> come_and_go_increment(
+    std::vector<std::uint32_t> values)
+{
+    for (std::uint32_t& value : values)
+        ++value;
+    return values;
+}
+HPX_PLAIN_ACTION(come_and_go_increment, come_and_go_increment_action)
+
+// needs HPX_WITH_PARCELPORT_COUNTERS=ON, 0 otherwise
+inline std::int64_t come_and_go_sent_with_tcp()
+{
+#if defined(HPX_HAVE_PARCELPORT_COUNTERS)
+    return hpx::get_runtime_distributed()
+        .get_parcel_handler()
+        .get_parcel_send_count("tcp", false);
+#else
+    return 0;
+#endif
+}
+
+// Calls each of the given localities with messages of several sizes (less
+// and more than a page of a mailbox, and more than all its pages), checks the
+// answers, and returns the number of calls. The calls go through the
+// Blackhole parcelport, not through TCP, which started the localities: fewer
+// parcels than calls are sent with TCP (some go to AGAS while the calls
+// run). The checks are reported by the locality this runs on.
+inline std::int64_t come_and_go_call_peers(std::vector<hpx::id_type> peers)
+{
+    std::int64_t const tcp = come_and_go_sent_with_tcp();
+    std::int64_t calls = 0;
+
+    for (std::size_t const n : {0, 1000, 20000, 1000000})
+    {
+        std::vector<std::uint32_t> values(n);
+        std::iota(values.begin(), values.end(), hpx::get_locality_id());
+
+        std::vector<hpx::future<std::vector<std::uint32_t>>> results;
+        for (hpx::id_type const& id : peers)
+        {
+            for (int i = 0; i != 5; ++i)
+            {
+                results.push_back(
+                    hpx::async(come_and_go_increment_action(), id, values));
+            }
+        }
+        calls += static_cast<std::int64_t>(results.size());
+
+        std::vector<std::uint32_t> const expected =
+            come_and_go_increment(values);
+        for (auto& result : results)
+            HPX_TEST(result.get() == expected);
+    }
+
+#if defined(HPX_HAVE_PARCELPORT_COUNTERS)
+    if (calls != 0)
+        HPX_TEST_LT(come_and_go_sent_with_tcp() - tcp, calls);
+#else
+    (void) tcp;
+#endif
+    return calls;
+}
+HPX_PLAIN_ACTION(come_and_go_call_peers, come_and_go_call_peers_action)
+
+// Asks a worker to leave (hpx::disconnect), see the worker. A flag that
+// publishes no other data: relaxed accesses suffice.
+inline std::atomic<bool> come_and_go_leave_requested{false};
+
+inline void come_and_go_leave()
+{
+    come_and_go_leave_requested.store(true, std::memory_order_relaxed);
+}
+HPX_PLAIN_ACTION(come_and_go_leave, come_and_go_leave_action)
+
+// The settings of the Blackhole parcelport from the command line: the files
+// that take the place of the memory of the nodes (--files), the number of
+// nodes (--nodes) and the number of this peer (--rank, the nodes' numbers on
+// the workers, the number of nodes on the console, which is the host). The
+// heartbeat of a peer that has died stands still for 2 seconds before the
+// others take it for dead (instead of 30), to keep the test short. The
+// options are the caller's: params refers to them (desc_cmdline is a
+// reference), so they have to live until hpx::init returns.
+inline void come_and_go_configure(int argc, char* argv[],
+    hpx::init_params& params, hpx::program_options::options_description& desc)
+{
+    auto const add = [&](char const* name, std::string_view const value) {
+        params.cfg.push_back(std::string("hpx.parcel.blackhole.") + name +
+            "!=" + std::string(value));
+    };
+
+    std::string_view files, rank, nodes;
+    for (int i = 1; i != argc; ++i)
+    {
+        std::string_view const arg = argv[i];
+        auto const get = [&](std::string_view const option,
+                             std::string_view& value) {
+            if (arg.substr(0, option.size()) == option)
+                value = arg.substr(option.size());
+        };
+        get("--files=", files);
+        get("--rank=", rank);
+        get("--nodes=", nodes);
+    }
+
+    add("device", files);
+    add("nodes", nodes);
+    add("rank", rank.empty() ? nodes : rank);
+    add("host", "1");
+    add("peer_timeout", "2");
+
+    // only the worker's locality connects to a running application
+    params.cfg.emplace_back("hpx.expect_connecting_localities!=1");
+
+    // clang-format off
+    desc.add_options()
+        ("files", hpx::program_options::value<std::string>(),
+         "use these files instead of the memory of the nodes")
+        ("nodes", hpx::program_options::value<std::string>(),
+         "the number of nodes")
+        ("rank", hpx::program_options::value<std::string>(),
+         "the number of this peer, the number of nodes for the host")
+        ("launch", hpx::program_options::value<std::string>(),
+         "the worker that the test launches");
+    // clang-format on
+    params.desc_cmdline = desc;
+}

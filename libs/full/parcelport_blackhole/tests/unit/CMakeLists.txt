@@ -75,4 +75,39 @@ if(HPX_WITH_PARCELPORT_TCP)
     ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_fast_path"
          --hpx:ini=hpx.parcel.fast_path!=-1
   )
+
+  # Nodes that join a running application, leave it, die and start again: the
+  # test is the host, and launches the worker as nodes that connect to it.
+  if(HPX_WITH_FORCE_DISCONNECT OR HPX_WITH_SUPERVISION)
+    add_hpx_executable(
+      blackhole_come_and_go_test INTERNAL_FLAGS
+      SOURCES blackhole_come_and_go.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_executable(
+      blackhole_come_and_go_worker INTERNAL_FLAGS
+      SOURCES blackhole_come_and_go_worker.cpp blackhole_come_and_go.hpp
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_come_and_go
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go"
+           --nodes=3 --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go
+      blackhole_come_and_go_worker
+    )
+  endif()
 endif()
