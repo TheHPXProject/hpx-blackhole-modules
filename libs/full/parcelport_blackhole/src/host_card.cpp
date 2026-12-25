@@ -150,6 +150,9 @@ namespace hpx::parcelset::policies::blackhole::host_card {
                     ::munmap(range, size);
             }
         } mapped;
+        // room for all of them before the first is mapped, so that recording
+        // one can't fail after it has been mapped
+        mapped.ranges.reserve(nodes.size());
 
         // The block of each node through node_size / window_size windows,
         // write-combined, next to each other in one range of addresses: the
