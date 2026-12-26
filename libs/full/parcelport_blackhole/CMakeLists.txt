@@ -17,6 +17,11 @@ endif()
 # nodes (-march=rv64gcv, see the README), so only warn here.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^riscv64")
   include(CheckCXXSourceCompiles)
+
+  # check_cxx_source_compiles keeps its result in the cache and doesn't check
+  # again: the flags may have changed since (e.g. -march=rv64gcv added after the
+  # warning), so check with the flags of every configuration.
+  unset(HPX_PARCELPORT_BLACKHOLE_HAVE_RISCV_VECTOR CACHE)
   check_cxx_source_compiles(
     "#if !defined(__riscv_vector)
      #error no vector extension
