@@ -210,6 +210,44 @@ if(HPX_WITH_PARCELPORT_TCP)
       tests.unit.modules.parcelport_blackhole.blackhole_late_members
       blackhole_come_and_go_worker
     )
+
+    # A node that the others take for dead while it is stopped (SIGSTOP), and
+    # that goes on: it has to learn that it was dropped, and the calls between
+    # it and the others go through TCP from then on. The heartbeat timeout is
+    # short, so that the others drop it soon.
+    add_hpx_executable(
+      blackhole_false_alarm_test INTERNAL_FLAGS
+      SOURCES blackhole_false_alarm.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_false_alarm
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(false_alarm_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=2 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_false_alarm
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_false_alarm
+      PROPERTIES ENVIRONMENT "${false_alarm_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_false_alarm
+      blackhole_come_and_go_worker
+    )
   endif()
 
   # HPX's tests of localities that connect late, run unchanged with the

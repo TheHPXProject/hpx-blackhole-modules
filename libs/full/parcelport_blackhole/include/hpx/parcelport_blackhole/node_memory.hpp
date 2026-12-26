@@ -164,12 +164,16 @@ namespace hpx::parcelset::policies::blackhole {
         // HPX worker threads
         static std::unique_ptr<std::atomic<bool>[]> stopped_;
         static std::uint64_t barriers_;
+        // set once this run enters its final barrier, read by the control
+        // thread: the peers drop it in order from then on (see control_step)
+        static std::atomic<bool> leaving_;
 
         // The control thread: see connect() and control_loop() in the source.
         // members_ is the membership of the parcelport's mailbox, which
         // outlives the thread (disconnect() is called first).
         static void control_loop();
         static void control_step();
+        static void greet(unsigned char* block) noexcept;
         static membership_type* members_;
         static std::thread control_thread_;
         static std::atomic<bool> control_stop_;
