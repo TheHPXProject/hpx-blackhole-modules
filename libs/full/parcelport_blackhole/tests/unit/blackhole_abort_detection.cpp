@@ -40,6 +40,7 @@
 #include <hpx/modules/filesystem.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -202,6 +203,22 @@ int hpx_main(hpx::program_options::variables_map& vm)
         hpx::supervision::await_terminal(
             victim, joined->join_epoch, std::chrono::hours(1));
 
+    // When the host's supervision first suspects node 1 (losing_locality on
+    // the state it mirrors for it), as an observer such as AccretiX's hub
+    // learns it. Recorded by the observer, which runs on a thread of its
+    // own: 0 until then. Relaxed: only the value itself is read.
+    std::atomic<std::int64_t> suspected_at{0};
+    hpx::id_type const observer = hpx::supervision::register_observer(victim,
+        [&](hpx::supervision::lifecycle_event_notification const& n) {
+            std::int64_t expected = 0;
+            if (n.event == hpx::supervision::event::losing_locality)
+            {
+                suspected_at.compare_exchange_strong(expected,
+                    abort_detection_now(), std::memory_order_relaxed);
+            }
+            return true;
+        });
+
     HPX_TEST(reaches(here, 1));
     HPX_TEST(reaches(running[0].locality, 1));
 
@@ -226,9 +243,15 @@ int hpx_main(hpx::program_options::variables_map& vm)
     hpx::future<int> late = hpx::async(come_and_go_node_action(), victim);
 
     // 3. watch
-    moment host_lost, node0_lost, fence, host_call, late_call, node0_call;
+    moment host_lost, node0_lost, suspicion, fence, host_call, late_call,
+        node0_call;
     auto const watch = [&] {
         std::int64_t const now = abort_detection_now();
+        if (std::int64_t const at =
+                suspected_at.load(std::memory_order_relaxed))
+        {
+            suspicion.set(at);
+        }
         if (!host_lost.at && !reaches(here, 1))
             host_lost.set(now);
         if (!node0_lost.at && !reaches(running[0].locality, 1))
@@ -279,6 +302,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
               << show(host_lost, killed) << "\n"
               << "  Blackhole parcelport of node 0 doesn't reach node 1:   "
               << show(node0_lost, killed) << "\n"
+              << "  the host's supervision suspects node 1:                "
+              << show(suspicion, killed) << "\n"
               << "  the host's supervision has fenced node 1:              "
               << show(fence, killed) << "\n"
               << "  call host -> node 1 sent before, completed:            "
@@ -296,6 +321,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
 
     HPX_TEST(host_lost.at && node0_lost.at);
     HPX_TEST(fence.at && host_call.at && late_call.at);
+    hpx::supervision::unregister_observer(observer);
 
     running.erase(1);
     hpx::post<come_and_go_leave_action>(running[0].locality);
