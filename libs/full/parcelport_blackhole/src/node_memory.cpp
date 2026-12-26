@@ -896,13 +896,37 @@ namespace hpx::parcelset::policies::blackhole {
         // Wait for each to answer, and to be a member here as well. A peer
         // with other settings doesn't make this one a member, but greets it
         // back with its settings: all peers have to use the same values.
+        //
+        // A peer that was seen to run may end meanwhile: one that is
+        // leaving (its parcelport has stopped, it doesn't answer anymore)
+        // when this one starts, or one that dies. It isn't waited for once
+        // its run is over: its heartbeat reads 0 (it has ended in order, see
+        // disconnect) or has stood still for peer_timeout_ (as in
+        // control_step). It is absent here then. Should it run after all, it
+        // greets this one later as a peer that starts after this one.
         for (std::size_t node = 0; node != n; ++node)
         {
             if (!runs[node])
                 continue;
+            std::uint64_t beat_seen = get(control_at(mine, node).heartbeat);
+            auto beat_changed = std::chrono::steady_clock::now();
             while (get(control_at(mine, node).echo) != token ||
                 members.state(node) != member_state::member)
             {
+                std::uint64_t const beat =
+                    get(control_at(mine, node).heartbeat);
+                auto const now = std::chrono::steady_clock::now();
+                if (beat != beat_seen)
+                {
+                    beat_seen = beat;
+                    beat_changed = now;
+                }
+                if (beat == 0 ||
+                    (peer_timeout_.count() != 0 &&
+                        now - beat_changed > peer_timeout_))
+                {
+                    break;
+                }
                 if (uniform_check_ && get(control_at(mine, node).token) != 0)
                 {
                     std::uint64_t const theirs =
@@ -1084,6 +1108,16 @@ namespace hpx::parcelset::policies::blackhole {
         control_stop_.store(true, std::memory_order_release);
         control_thread_.join();
         members_ = nullptr;
+
+        // This run is over: a heartbeat of 0 tells the peers, so that one
+        // that joins now doesn't wait for an answer from this one (see
+        // connect). The control thread counts from 1, so a run never writes
+        // 0 before. Only into the blocks it wrote its heartbeat into.
+        for (std::size_t node = 0; node != blocks_.size(); ++node)
+        {
+            if (node != rank_ && blocks_[node] != nullptr && reserved[node])
+                put(control_at(blocks_[node], rank_).heartbeat, 0);
+        }
     }
 
     // Runs when the parcelport's factory is destroyed, after the runtime
