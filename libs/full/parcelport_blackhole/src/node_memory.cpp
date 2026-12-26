@@ -1017,14 +1017,12 @@ namespace hpx::parcelset::policies::blackhole {
                 seen.changed = now;
             }
             else if (peer_timeout_.count() != 0 &&
-                now - seen.changed > peer_timeout_ &&
-                members_->make_gone(node))
+                now - seen.changed > peer_timeout_ && members_->make_gone(node))
             {
                 std::fprintf(stderr,
                     "blackhole: peer %zu: the heartbeat of peer %zu has "
                     "stood still for %lld s, it is taken for dead\n",
-                    rank_, node,
-                    static_cast<long long>(peer_timeout_.count()));
+                    rank_, node, static_cast<long long>(peer_timeout_.count()));
                 continue;
             }
 

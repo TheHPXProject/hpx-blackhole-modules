@@ -78,8 +78,7 @@ namespace {
             fs::to_string(worker_exe), args);
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
-        HPX_TEST_EQ(
-            hpx::async(come_and_go_node_action(), n.locality).get(),
+        HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
             static_cast<int>(rank));
         std::cout << "node " << rank << " runs as locality "
                   << hpx::naming::get_locality_id_from_id(n.locality)
@@ -99,8 +98,8 @@ namespace {
 
     // Every peer that runs (the host and the given nodes) calls all others.
     // All at the same time: the nodes also call each other meanwhile.
-    void call_all(std::map<std::size_t, node> const& running,
-        char const* const step)
+    void call_all(
+        std::map<std::size_t, node> const& running, char const* const step)
     {
         std::vector<hpx::id_type> peers = {hpx::find_here()};
         for (auto const& [rank, n] : running)
@@ -164,10 +163,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
         files = vm["files"].as<std::string>();
         nodes = vm["nodes"].as<std::string>();
     }
-    HPX_TEST_EQ(
-        hpx::get_config_entry("hpx.parcel.blackhole.nodes", ""), "3");
-    HPX_TEST_EQ(
-        hpx::get_config_entry("hpx.parcel.blackhole.host", ""), "1");
+    HPX_TEST_EQ(hpx::get_config_entry("hpx.parcel.blackhole.nodes", ""), "3");
+    HPX_TEST_EQ(hpx::get_config_entry("hpx.parcel.blackhole.host", ""), "1");
 
     // the console is the host, the peer after the nodes
     HPX_TEST_EQ(come_and_go_node(), 3);
