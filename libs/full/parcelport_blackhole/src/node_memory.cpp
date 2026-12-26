@@ -818,6 +818,10 @@ namespace hpx::parcelset::policies::blackhole {
         std::random_device random;
         std::uint64_t const token =
             (std::uint64_t(random()) << 32 | random()) | 1;
+        // the token is the generation of this run: the parcelport's locality
+        // carries it (see locality.hpp), so it is known before connect()
+        // returns and the parcelport says where this PE is
+        members.set_my_generation(token);
 
         std::size_t const n = blocks_.size();
         unsigned char* const mine = blocks_[rank_];
@@ -1153,12 +1157,12 @@ namespace hpx::parcelset::policies::blackhole {
             // settings first, make it a member, and only then answer it, see
             // connect. It writes nothing here before it has the answer.
             //
-            // The change fails if an HPX worker thread has changed its state
-            // meanwhile; its token isn't taken then, so that its greeting is
-            // looked at again next time. barrier() reads tokens_ only for
-            // members, see there.
-            if (!members_->change(
-                    node, member_state::absent, member_state::joining))
+            // Its token is its generation in the membership (join), which
+            // the localities of its run carry. The change fails if an HPX
+            // worker thread has changed its state meanwhile; its token isn't
+            // taken then, so that its greeting is looked at again next time.
+            // barrier() reads tokens_ only for members, see there.
+            if (!members_->join(node, theirs))
             {
                 continue;
             }
