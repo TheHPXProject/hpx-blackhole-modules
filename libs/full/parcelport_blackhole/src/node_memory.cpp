@@ -1162,6 +1162,14 @@ namespace hpx::parcelset::policies::blackhole {
     // that has dropped this one: once this one has left with
     // hpx::disconnect, the others go on and never enter this barrier, they
     // drop it instead once they have read all it sent (see control_step).
+    //
+    // That this one has entered it is told to the peers that leave as well:
+    // they don't wait for it here, but they read it as finished (see
+    // finished()), which is what makes this one gone for them once they have
+    // read all it sent. When several peers leave at once, each sees the
+    // others leave: told only to the members, none of them would learn that
+    // the others have finished, and their sends to each other would stall
+    // until the heartbeat timeout made them gone.
     void node_memory::barrier() noexcept
     {
         if (members_ == nullptr)
@@ -1170,7 +1178,7 @@ namespace hpx::parcelset::policies::blackhole {
         ++barriers_;
         for (std::size_t node = 0; node != blocks_.size(); ++node)
         {
-            if (!members_->is_member(node))
+            if (!members_->reachable(node))
                 continue;
             put(control_at(blocks_[node], rank_).barrier,
                 tokens_[rank_] + barriers_);
