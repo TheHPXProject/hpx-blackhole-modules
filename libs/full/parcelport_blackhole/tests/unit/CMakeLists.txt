@@ -173,6 +173,43 @@ if(HPX_WITH_PARCELPORT_TCP)
       tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_ranks
       blackhole_come_and_go_worker
     )
+
+    # Two nodes that become members of each other only after they have called
+    # each other: the calls after that go through the Blackhole parcelport. The
+    # test stops a worker (SIGSTOP) for a moment: the heartbeat timeout stays at
+    # its default.
+    add_hpx_executable(
+      blackhole_late_members_test INTERNAL_FLAGS
+      SOURCES blackhole_late_members.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_late_members
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(late_members_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=3 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_late_members
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_late_members
+      PROPERTIES ENVIRONMENT "${late_members_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_late_members
+      blackhole_come_and_go_worker
+    )
   endif()
 
   # HPX's tests of localities that connect late, run unchanged with the

@@ -33,6 +33,8 @@
 #include <string_view>
 #include <vector>
 
+#include <unistd.h>
+
 inline std::vector<std::uint32_t> come_and_go_increment(
     std::vector<std::uint32_t> values)
 {
@@ -122,6 +124,33 @@ inline bool come_and_go_reaches(std::size_t node)
     return hpx::parcelset::policies::blackhole::node_memory::reachable(node);
 }
 HPX_PLAIN_ACTION(come_and_go_reaches, come_and_go_reaches_action)
+
+// Calls the given locality n times with a small message, and returns how
+// many parcels this locality sent with TCP meanwhile (the calls, if they
+// don't go through the Blackhole parcelport, and the few that go to AGAS).
+// Needs HPX_WITH_PARCELPORT_COUNTERS=ON, 0 otherwise.
+inline std::int64_t come_and_go_sent_with_tcp_to(hpx::id_type peer, int n)
+{
+    std::int64_t const tcp = come_and_go_sent_with_tcp();
+    std::vector<std::uint32_t> const values(16, 1);
+    for (int i = 0; i != n; ++i)
+    {
+        HPX_TEST(
+            hpx::async(come_and_go_increment_action(), peer, values).get() ==
+            come_and_go_increment(values));
+    }
+    return come_and_go_sent_with_tcp() - tcp;
+}
+HPX_PLAIN_ACTION(
+    come_and_go_sent_with_tcp_to, come_and_go_sent_with_tcp_to_action)
+
+// The id of the process this runs in, which a test can stop and continue
+// (blackhole_late_members): all localities run on one machine with files.
+inline std::int64_t come_and_go_pid()
+{
+    return static_cast<std::int64_t>(::getpid());
+}
+HPX_PLAIN_ACTION(come_and_go_pid, come_and_go_pid_action)
 
 // Asks a worker to leave (hpx::disconnect), see the worker. A flag that
 // publishes no other data: relaxed accesses suffice.

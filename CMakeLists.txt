@@ -22,10 +22,12 @@ if(NOT HPX_COMMIT)
   # (8683), the defaults of executor kinds outside HPX (8894), mailbox
   # transports that send from private memory (8928), pages written from the
   # pieces of a message (8945), hpx::traits::needs_preprocessing (8923), and
-  # peers that come and go in the mailbox parcelports (8996). Until 8996 is
-  # merged this is the head of its branch, on master 7d12f6e7b6; a commit of
-  # master replaces it then. The nightly CI runs use master instead.
-  set(HPX_COMMIT "dc6ed24f69906df4613b18ddce039fc2f96933ed")
+  # peers that come and go in the mailbox parcelports (8996), and the parcel
+  # handler choosing again when a parcelport's reach changes (9013, on 8996).
+  # Until they are merged this is the head of 9013's branch, on master
+  # 7d12f6e7b6; a commit of master replaces it then. The nightly CI runs use
+  # master instead.
+  set(HPX_COMMIT "35016b7ea6de5086a03133c3a87d11a52d2dd0d8")
 endif()
 
 enable_testing()
