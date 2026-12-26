@@ -131,7 +131,9 @@ struct hpx::traits::plugin_config_data<
             // seconds the heartbeat of a peer that takes part may stand still
             // before it is taken for dead, 0: never
             "peer_timeout = ${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}\n"
-            "worker_progress = 1\n"
+            // 1: the worker threads progress the transport from their
+            // background work, 0: the io threads of the parcelport do
+            "worker_progress = ${HPX_PARCELPORT_BLACKHOLE_WORKER_PROGRESS:1}\n"
             "sendimm = 1\n"
             "stop_timeout = 30\n";
     }

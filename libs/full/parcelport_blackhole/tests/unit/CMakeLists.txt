@@ -108,8 +108,7 @@ if(HPX_WITH_PARCELPORT_TCP)
 
     set(come_and_go_files ${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go)
     set(come_and_go_environment
-        HPX_PARCELPORT_BLACKHOLE_NODES=3
-        HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_NODES=3 HPX_PARCELPORT_BLACKHOLE_HOST=1
         HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}
         HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
     )
@@ -119,8 +118,40 @@ if(HPX_WITH_PARCELPORT_TCP)
       PROPERTIES ENVIRONMENT "${come_and_go_environment}"
     )
 
-    # the same with the settings on the command line, and the test giving
-    # each worker its node number
+    # the same with the io threads of the parcelport progressing the transport
+    # instead of the worker threads (worker_progress = 0)
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_come_and_go_io
+      EXECUTABLE blackhole_come_and_go
+      PSEUDO_DEPS_NAME blackhole_come_and_go
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(come_and_go_io_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=3
+        HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_io
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+        HPX_PARCELPORT_BLACKHOLE_WORKER_PROGRESS=0
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_io
+      PROPERTIES ENVIRONMENT "${come_and_go_io_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_io
+      blackhole_come_and_go_worker
+    )
+
+    # the same with the settings on the command line, and the test giving each
+    # worker its node number
     add_hpx_unit_test(
       "modules.parcelport_blackhole" blackhole_come_and_go_ranks
       EXECUTABLE blackhole_come_and_go
