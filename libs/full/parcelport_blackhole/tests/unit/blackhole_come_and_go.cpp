@@ -132,6 +132,35 @@ namespace {
         hpx::post<come_and_go_leave_action>(n.locality);
     }
 
+    // Waits until the host and all running nodes have stopped exchanging
+    // messages with the given node, by its heartbeat alone (nobody has
+    // disconnected it): true if they have within 30 seconds, much more than
+    // peer_timeout.
+    bool taken_for_dead(
+        std::map<std::size_t, node> const& running, std::size_t const rank)
+    {
+        std::vector<hpx::id_type> peers = {hpx::find_here()};
+        for (auto const& [r, n] : running)
+            peers.push_back(n.locality);
+
+        auto const deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (;;)
+        {
+            bool reached = false;
+            for (hpx::id_type const& id : peers)
+            {
+                reached = reached ||
+                    hpx::async(come_and_go_reaches_action(), id, rank).get();
+            }
+            if (!reached)
+                return true;
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            hpx::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
+
     void wait_until_left(node& n)
     {
         HPX_TEST_EQ(n.worker.wait_for_exit(hpx::launch::sync), 0);
@@ -200,10 +229,11 @@ int hpx_main(hpx::program_options::variables_map& vm)
     call_all(running, "4. nodes 1 and 2 started again");
 
     // 5. node 2 is killed, the others take it for dead by its heartbeat
+    // (peer_timeout is 2 s), before anybody disconnects it
     killed = running[2].locality;
     kill(running[2]);
     running.erase(2);
-    hpx::this_thread::sleep_for(std::chrono::seconds(4));
+    HPX_TEST(taken_for_dead(running, 2));
     call_all(running, "5. node 2 killed, taken for dead");
     hpx::force_disconnect(killed);
     running[2] = launch(2);

@@ -107,6 +107,15 @@ namespace hpx::parcelset::policies::blackhole {
         // the control thread, which keeps 'members' up to date from then on.
         static void connect(membership_type& members);
 
+        // Whether this peer exchanges messages with the given one: it is a
+        // member here, or one that is leaving (see mailbox::membership). A
+        // peer that has left or that has been taken for dead isn't. False
+        // before connect().
+        static bool reachable(std::size_t peer) noexcept
+        {
+            return members_ != nullptr && members_->reachable(peer);
+        }
+
         // Stop the control thread, before 'members' goes away.
         static void disconnect() noexcept;
 

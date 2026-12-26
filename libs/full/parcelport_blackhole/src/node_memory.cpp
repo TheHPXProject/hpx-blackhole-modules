@@ -166,6 +166,12 @@ namespace hpx::parcelset::policies::blackhole {
         constexpr auto control_period = std::chrono::milliseconds(1);
         constexpr auto liveness_window = std::chrono::milliseconds(50);
 
+        // How long the heartbeat of a peer that this one hasn't greeted, and
+        // that hasn't greeted this one, counts up before the control thread
+        // greets it: one that starts greets this one itself within
+        // liveness_window, see control_step.
+        constexpr auto late_greeting = 4 * liveness_window;
+
         // How long a peer waits for the host, and for the peers that run, to
         // answer it.
         constexpr auto connect_timeout = std::chrono::seconds(60);
@@ -177,16 +183,23 @@ namespace hpx::parcelset::policies::blackhole {
         // thread alone.
         std::vector<bool> reserved;
 
-        // The heartbeat of each peer as last seen in this block, and when it
-        // last changed: a peer that takes part and whose heartbeat stands
-        // still for peer_timeout_ has died (see control_step). Set up by
-        // connect(), then used by the control thread alone.
+        // The heartbeat of each peer as last seen in this block, when it
+        // last changed, and since when it counts up: a peer that takes part
+        // and whose heartbeat stands still for peer_timeout_ has died, and
+        // one that runs unnoticed is greeted late (see control_step). Set up
+        // by connect(), then used by the control thread alone.
         struct heartbeat_seen
         {
             std::uint64_t value = 0;
             std::chrono::steady_clock::time_point changed;
+            std::chrono::steady_clock::time_point counting;
         };
         std::vector<heartbeat_seen> heartbeats;
+
+        // The peers that the control thread has greeted late, so that it
+        // greets each once (see control_step). Set up by connect(), then
+        // used by the control thread alone.
+        std::vector<bool> greeted_late;
 
         // The token of each peer that this one has told it has dropped it,
         // so that it is told once. Set up by connect(), then used by the
@@ -654,6 +667,15 @@ namespace hpx::parcelset::policies::blackhole {
         {
             rank_ = driver_node_number(driver);
             claim = false;
+            // the driver serves the nodes only: not the host's number
+            if (rank_ >= nodes)
+            {
+                HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                    "blackhole::node_memory",
+                    "the driver bh_nodes says this is node {}, but only {} "
+                    "nodes take part: set hpx.parcel.blackhole.nodes",
+                    rank_, nodes);
+            }
         }
         else if (claim && on_card)
         {
@@ -858,12 +880,13 @@ namespace hpx::parcelset::policies::blackhole {
         reserved.assign(n, false);
         reserved[rank_] = true;
         dropped_sent.assign(n, 0);
+        greeted_late.assign(n, false);
         heartbeats.assign(n, heartbeat_seen{});
         auto const now = std::chrono::steady_clock::now();
         for (std::size_t node = 0; node != n; ++node)
         {
             heartbeats[node] =
-                heartbeat_seen{get(control_at(mine, node).heartbeat), now};
+                heartbeat_seen{get(control_at(mine, node).heartbeat), now, now};
         }
         members_ = &members;
         control_stop_.store(false, std::memory_order_relaxed);
@@ -902,8 +925,13 @@ namespace hpx::parcelset::policies::blackhole {
         // when this one starts, or one that dies. It isn't waited for once
         // its run is over: its heartbeat reads 0 (it has ended in order, see
         // disconnect) or has stood still for peer_timeout_ (as in
-        // control_step). It is absent here then. Should it run after all, it
-        // greets this one later as a peer that starts after this one.
+        // control_step). It is absent here then.
+        //
+        // A peer that runs, but whose heartbeat has stood still while this
+        // one watched (its control thread wasn't scheduled for
+        // liveness_window), isn't greeted here: the control thread greets
+        // it once it sees the heartbeat count up (see control_step). So does
+        // one that was waited for here in vain but runs after all.
         for (std::size_t node = 0; node != n; ++node)
         {
             if (!runs[node])
@@ -1013,6 +1041,9 @@ namespace hpx::parcelset::policies::blackhole {
             heartbeat_seen& seen = heartbeats[node];
             if (beat != seen.value)
             {
+                // counting up again after it stood still: from now on
+                if (now - seen.changed > liveness_window)
+                    seen.counting = now;
                 seen.value = beat;
                 seen.changed = now;
             }
@@ -1046,6 +1077,27 @@ namespace hpx::parcelset::policies::blackhole {
             // a run of the peer that hasn't been answered yet has greeted
             // this one
             std::uint64_t const theirs = get(control_at(mine, node).token);
+
+            // A peer that runs, but that has neither greeted this one nor been
+            // answered by it: connect() hasn't greeted it, as its heartbeat
+            // stood still while connect() watched, and it doesn't greet this
+            // one, as it ran before. Greet it, once, as connect() does: it
+            // answers as it answers a peer that starts. One that starts after
+            // this one greets this one itself within liveness_window, before
+            // late_greeting has passed. A peer that connect() has greeted is
+            // greeted again with the same token: it has seen the token
+            // already, and doesn't answer twice. Peers that have exchanged
+            // tokens with this one before (tokens_ isn't 0) aren't greeted:
+            // one that has been dropped stays dropped.
+            if (theirs == 0 && !greeted_late[node] && tokens_[node] == 0 &&
+                seen.changed == now && now - seen.counting > late_greeting &&
+                members_->state(node) == member_state::absent)
+            {
+                put(control_at(block, rank_).settings, settings_);
+                put(control_at(block, rank_).token, tokens_[rank_]);
+                greeted_late[node] = true;
+            }
+
             if (theirs == 0 || theirs == get(tokens_[node]))
                 continue;
 
@@ -1085,17 +1137,32 @@ namespace hpx::parcelset::policies::blackhole {
             // Absent, with nothing left of an earlier run: greet it back, the
             // settings first, make it a member, and only then answer it, see
             // connect. It writes nothing here before it has the answer.
+            //
+            // The change fails if an HPX worker thread has changed its state
+            // meanwhile; its token isn't taken then, so that its greeting is
+            // looked at again next time. barrier() reads tokens_ only for
+            // members, see there.
+            if (!members_->change(
+                    node, member_state::absent, member_state::joining))
+            {
+                continue;
+            }
             hpx::atomic_ref<std::uint64_t>(tokens_[node])
                 .store(theirs, std::memory_order_release);
-            members_->change(node, member_state::absent, member_state::joining);
             // The heartbeat of the new run counts from now: one read twice
             // by chance (both count every control_period) doesn't stand
             // still yet.
             seen.changed = now;
             put(control_at(block, rank_).settings, settings_);
             put(control_at(block, rank_).token, tokens_[rank_]);
-            members_->change(node, member_state::joining, member_state::member);
-            put(control_at(block, rank_).echo, theirs);
+            // Answered only if it is a member: an HPX worker thread may have
+            // made it gone meanwhile (it has disconnected it), and a peer that
+            // sees its token echoed takes this one for a member.
+            if (members_->change(
+                    node, member_state::joining, member_state::member))
+            {
+                put(control_at(block, rank_).echo, theirs);
+            }
         }
     }
 

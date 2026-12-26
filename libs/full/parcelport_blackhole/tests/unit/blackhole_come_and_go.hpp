@@ -59,11 +59,13 @@ inline std::int64_t come_and_go_sent_with_tcp()
 // answers, and returns the number of calls. The calls go through the
 // Blackhole parcelport, not through TCP, which started the localities: fewer
 // parcels than calls are sent with TCP (some go to AGAS while the calls
-// run). The checks are reported by the locality this runs on.
+// run). The checks are reported by the locality this runs on, and -1 is
+// returned if one fails: a worker that is killed later never reports them.
 inline std::int64_t come_and_go_call_peers(std::vector<hpx::id_type> peers)
 {
     std::int64_t const tcp = come_and_go_sent_with_tcp();
     std::int64_t calls = 0;
+    bool passed = true;
 
     for (std::size_t const n : {0, 1000, 20000, 1000000})
     {
@@ -84,16 +86,24 @@ inline std::int64_t come_and_go_call_peers(std::vector<hpx::id_type> peers)
         std::vector<std::uint32_t> const expected =
             come_and_go_increment(values);
         for (auto& result : results)
-            HPX_TEST(result.get() == expected);
+        {
+            bool const right = result.get() == expected;
+            HPX_TEST(right);
+            passed = passed && right;
+        }
     }
 
 #if defined(HPX_HAVE_PARCELPORT_COUNTERS)
     if (calls != 0)
-        HPX_TEST_LT(come_and_go_sent_with_tcp() - tcp, calls);
+    {
+        std::int64_t const with_tcp = come_and_go_sent_with_tcp() - tcp;
+        HPX_TEST_LT(with_tcp, calls);
+        passed = passed && with_tcp < calls;
+    }
 #else
     (void) tcp;
 #endif
-    return calls;
+    return passed ? calls : -1;
 }
 HPX_PLAIN_ACTION(come_and_go_call_peers, come_and_go_call_peers_action)
 
@@ -104,6 +114,14 @@ inline int come_and_go_node()
     return hpx::parcelset::policies::blackhole::node_memory::rank();
 }
 HPX_PLAIN_ACTION(come_and_go_node, come_and_go_node_action)
+
+// Whether the Blackhole parcelport this runs on exchanges messages with the
+// given node: not once the node has left, or has been taken for dead.
+inline bool come_and_go_reaches(std::size_t node)
+{
+    return hpx::parcelset::policies::blackhole::node_memory::reachable(node);
+}
+HPX_PLAIN_ACTION(come_and_go_reaches, come_and_go_reaches_action)
 
 // Asks a worker to leave (hpx::disconnect), see the worker. A flag that
 // publishes no other data: relaxed accesses suffice.
