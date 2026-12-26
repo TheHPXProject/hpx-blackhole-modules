@@ -45,6 +45,10 @@ Requirements
   * ``/dev/bh-nodes``, a kernel module that offers just these blocks,
   * ``/dev/mem``, which needs root.
 
+* Everything on the nodes built with ``-march=rv64gcv``: the parcelport copies
+  into the other nodes' memory with the vector instructions of the X280 cores.
+  Without them it falls back to 8-byte stores and is much slower; its
+  configuration warns then.
 * With the host: one locality on the host, with access to the card's device
   ``/dev/tenstorrent/<n>`` (no root). The nodes need root then, to point their
   window at the host's block, also with ``/dev/bh-nodes``. The host opens the
