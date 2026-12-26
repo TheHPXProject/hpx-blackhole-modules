@@ -51,6 +51,7 @@ namespace hpx::parcelset::policies::blackhole {
     std::uint64_t node_memory::host_noc_address_ = 0;
     std::vector<unsigned char*> node_memory::blocks_;
     std::vector<std::uint64_t> node_memory::tokens_;
+    std::unique_ptr<std::atomic<bool>[]> node_memory::stopped_;
     std::uint64_t node_memory::barriers_ = 0;
     std::uint64_t node_memory::settings_ = 0;
     bool node_memory::uniform_check_ = true;
@@ -876,6 +877,9 @@ namespace hpx::parcelset::policies::blackhole {
         // from here on the control thread reads and writes these
         tokens_.assign(n, 0);
         tokens_[rank_] = token;
+        // nothing has run on the peers yet as far as this run knows: a peer
+        // that is gone before it joined has nothing to reset either
+        stopped_ = std::make_unique<std::atomic<bool>[]>(n);
         barriers_ = 0;
         reserved.assign(n, false);
         reserved[rank_] = true;
@@ -1048,6 +1052,14 @@ namespace hpx::parcelset::policies::blackhole {
                 seen.changed = now;
             }
             else if (peer_timeout_.count() != 0 &&
+                now - seen.changed > peer_timeout_)
+            {
+                // Its run doesn't write anymore, whoever has made it gone
+                // (also HPX, with hpx::force_disconnect): its counters may
+                // be reset (see stopped()).
+                stopped_[node].store(true, std::memory_order_relaxed);
+            }
+            if (peer_timeout_.count() != 0 &&
                 now - seen.changed > peer_timeout_ && members_->make_gone(node))
             {
                 std::fprintf(stderr,
@@ -1129,6 +1141,9 @@ namespace hpx::parcelset::policies::blackhole {
             // it absent (reset_gone_peers() in parcelport_mailbox's
             // peer_reset.hpp). Until then the new run waits for its answer,
             // and this looks again next time.
+            // One process runs on a node: a new run means that the earlier
+            // one has ended, and writes nothing here anymore (see stopped()).
+            stopped_[node].store(true, std::memory_order_relaxed);
             if (members_->make_gone(node))
                 continue;
             if (members_->state(node) != member_state::absent)
@@ -1149,6 +1164,8 @@ namespace hpx::parcelset::policies::blackhole {
             }
             hpx::atomic_ref<std::uint64_t>(tokens_[node])
                 .store(theirs, std::memory_order_release);
+            // the new run writes here from now on
+            stopped_[node].store(false, std::memory_order_relaxed);
             // The heartbeat of the new run counts from now: one read twice
             // by chance (both count every control_period) doesn't stand
             // still yet.
@@ -1222,6 +1239,15 @@ namespace hpx::parcelset::policies::blackhole {
     {
         return get(control_at(blocks_[rank_], node).barrier) ==
             get(tokens_[node]) + 1;
+    }
+
+    // A peer that has finished writes only its heartbeat into this block,
+    // which the mailbox doesn't read. The flag is set by the control thread
+    // (see control_step); relaxed is enough: it publishes nothing, it only
+    // says that no write of the old run is still to come.
+    bool node_memory::stopped(std::size_t const node) noexcept
+    {
+        return finished(node) || stopped_[node].load(std::memory_order_relaxed);
     }
 
     // Among the members only: the others don't take part, and a member that

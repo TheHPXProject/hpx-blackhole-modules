@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -129,6 +130,13 @@ namespace hpx::parcelset::policies::blackhole {
         // leaves has sent, and drops it).
         static bool finished(std::size_t node) noexcept;
 
+        // Whether the run of a peer can't write into this block anymore: a
+        // new run of it has started (one process per node), its heartbeat
+        // has stood still for peer_timeout, or it has finished (it writes
+        // only its heartbeat then). The mailbox resets the counters of a
+        // gone peer only then (see mailbox_array::peer_stopped).
+        static bool stopped(std::size_t node) noexcept;
+
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts
         // the window back as it found it. Called when the parcelport's
@@ -151,6 +159,10 @@ namespace hpx::parcelset::policies::blackhole {
         // each peer; the latter only written by the control thread once it
         // runs
         static std::vector<std::uint64_t> tokens_;
+        // per peer: its run can't write here anymore (see stopped()); set by
+        // the control thread, cleared when the peer joins again, read by
+        // HPX worker threads
+        static std::unique_ptr<std::atomic<bool>[]> stopped_;
         static std::uint64_t barriers_;
 
         // The control thread: see connect() and control_loop() in the source.

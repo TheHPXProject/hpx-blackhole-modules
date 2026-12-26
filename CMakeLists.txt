@@ -25,7 +25,7 @@ if(NOT HPX_COMMIT)
   # peers that come and go in the mailbox parcelports (8996). Until 8996 is
   # merged this is the head of its branch, on master 7d12f6e7b6; a commit of
   # master replaces it then. The nightly CI runs use master instead.
-  set(HPX_COMMIT "d498c6c8e8aee5b9fa751d4ccad8637c74a1ca2c")
+  set(HPX_COMMIT "183b22c0359084add0b8e71ae8310f507fc3a40b")
 endif()
 
 enable_testing()

@@ -92,6 +92,14 @@ namespace hpx::parcelset::policies::blackhole {
             return node_memory::finished(pe);
         }
 
+        // The run of a peer can't write into this block anymore once a new
+        // run of it has started, its heartbeat has stood still, or it has
+        // finished (see node_memory::stopped).
+        static bool stopped(std::size_t const pe) noexcept
+        {
+            return node_memory::stopped(pe);
+        }
+
         static constexpr void progress() noexcept {}
         static constexpr void progress_probe(std::size_t) noexcept {}
         static constexpr void progress_to(std::size_t) noexcept {}
