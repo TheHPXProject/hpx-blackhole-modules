@@ -248,6 +248,56 @@ if(HPX_WITH_PARCELPORT_TCP)
       tests.unit.modules.parcelport_blackhole.blackhole_false_alarm
       blackhole_come_and_go_worker
     )
+
+    # How fast HPX notices that a node has aborted, with supervision set up as
+    # AccretiX does: prints when the Blackhole parcelport and supervision
+    # notice, and when the calls to the node complete. Needs supervision.
+    if(HPX_WITH_SUPERVISION)
+      add_hpx_executable(
+        blackhole_abort_detection_worker INTERNAL_FLAGS
+        SOURCES blackhole_abort_detection_worker.cpp
+                blackhole_abort_detection.hpp blackhole_come_and_go.hpp
+        DEPENDENCIES supervision_dispatch_component
+        EXCLUDE_FROM_ALL
+        FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+      )
+
+      add_hpx_executable(
+        blackhole_abort_detection_test INTERNAL_FLAGS
+        SOURCES blackhole_abort_detection.cpp blackhole_abort_detection.hpp
+                blackhole_come_and_go.hpp
+        DEPENDENCIES process_component supervision_dispatch_component
+        EXCLUDE_FROM_ALL
+        FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+      )
+
+      add_hpx_unit_test(
+        "modules.parcelport_blackhole" blackhole_abort_detection
+        LOCALITIES 1
+        THREADS_PER_LOCALITY 2
+        PARCELPORTS tcp
+        RUN_SERIAL
+        TIMEOUT 300
+        ARGS --launch=$<TARGET_FILE:blackhole_abort_detection_worker>
+             --detect=2000
+      )
+
+      set(abort_detection_environment
+          HPX_PARCELPORT_BLACKHOLE_NODES=2 HPX_PARCELPORT_BLACKHOLE_HOST=1
+          HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_abort_detection
+          HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+      )
+
+      set_tests_properties(
+        tests.unit.modules.parcelport_blackhole.blackhole_abort_detection
+        PROPERTIES ENVIRONMENT "${abort_detection_environment}"
+      )
+
+      add_hpx_pseudo_dependencies(
+        tests.unit.modules.parcelport_blackhole.blackhole_abort_detection
+        blackhole_abort_detection_worker
+      )
+    endif()
   endif()
 
   # HPX's tests of localities that connect late, run unchanged with the
