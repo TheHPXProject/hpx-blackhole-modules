@@ -10,11 +10,16 @@
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
 #include <hpx/modules/functional.hpp>
+#include <hpx/modules/parcelport_mailbox.hpp>
 #include <hpx/modules/runtime_configuration.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace hpx::parcelset::policies::blackhole {
@@ -31,6 +36,12 @@ namespace hpx::parcelset::policies::blackhole {
     // blocks of the nodes through windows of the card (TLB windows).
     //
     // The memory isn't cleared when a program ends.
+    //
+    // Peers come and go: a node may start after the others, leave or die,
+    // while the host stays. Starting together is the same as every peer
+    // joining at once (see connect). Each peer keeps a thread (the control
+    // thread) that tells the others that it runs and answers peers that
+    // join, also while all worker threads of HPX are busy.
     class HPX_EXPORT node_memory
     {
     public:
@@ -89,11 +100,42 @@ namespace hpx::parcelset::policies::blackhole {
             return blocks_[node];
         }
 
-        // Wait for all nodes, and clear the memory of this one.
-        static void connect();
+        using membership_type = mailbox::membership<true>;
 
-        // Wait for all nodes, and for everything they have written before.
+        // Join the peers that run: clear the memory of this one, greet them,
+        // and wait until each has made this one a member and has become one
+        // here. A node waits for the host as well, which has to run. Starts
+        // the control thread, which keeps 'members' up to date from then on.
+        static void connect(membership_type& members);
+
+        // Whether this peer exchanges messages with the given one: it is a
+        // member here, or one that is leaving (see mailbox::membership). A
+        // peer that has left or that has been taken for dead isn't. False
+        // before connect().
+        static bool reachable(std::size_t peer) noexcept
+        {
+            return members_ != nullptr && members_->reachable(peer);
+        }
+
+        // Stop the control thread, before 'members' goes away.
+        static void disconnect() noexcept;
+
+        // Wait for all members, and for everything they have written before.
+        // A member that has dropped this one (it left, see the source) isn't
+        // waited for.
         static void barrier() noexcept;
+
+        // Whether a peer has entered its barrier: it has published all it
+        // will send (the mailbox then reads the rest of what a peer that
+        // leaves has sent, and drops it).
+        static bool finished(std::size_t node) noexcept;
+
+        // Whether the run of a peer can't write into this block anymore: a
+        // new run of it has started (one process per node), its heartbeat
+        // has stood still for peer_timeout, or it has finished (it writes
+        // only its heartbeat then). The mailbox resets the counters of a
+        // gone peer only then (see mailbox_array::peer_stopped).
+        static bool stopped(std::size_t node) noexcept;
 
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts
@@ -113,8 +155,28 @@ namespace hpx::parcelset::policies::blackhole {
         static hpx::function<unsigned char*(std::uint64_t, std::size_t)>
             map_host_block_;
         static std::vector<unsigned char*> blocks_;
+        // the token of this run (tokens_[rank_]) and the last one seen of
+        // each peer; the latter only written by the control thread once it
+        // runs
         static std::vector<std::uint64_t> tokens_;
+        // per peer: its run can't write here anymore (see stopped()); set by
+        // the control thread, cleared when the peer joins again, read by
+        // HPX worker threads
+        static std::unique_ptr<std::atomic<bool>[]> stopped_;
         static std::uint64_t barriers_;
+
+        // The control thread: see connect() and control_loop() in the source.
+        // members_ is the membership of the parcelport's mailbox, which
+        // outlives the thread (disconnect() is called first).
+        static void control_loop();
+        static void control_step();
+        static membership_type* members_;
+        static std::thread control_thread_;
+        static std::atomic<bool> control_stop_;
+        static std::uint64_t heartbeat_;
+        // how long the heartbeat of a peer that takes part may stand still
+        // before it is taken for dead, zero for never
+        static std::chrono::seconds peer_timeout_;
 
         // the settings that all nodes have to agree on, and whether to check
         static std::uint64_t settings_;

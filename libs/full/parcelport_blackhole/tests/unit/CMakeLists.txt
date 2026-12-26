@@ -75,4 +75,188 @@ if(HPX_WITH_PARCELPORT_TCP)
     ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_fast_path"
          --hpx:ini=hpx.parcel.fast_path!=-1
   )
+
+  # Nodes that join a running application, leave it, die and start again: the
+  # test is the host, and launches the worker as nodes that connect to it.
+  if(HPX_WITH_FORCE_DISCONNECT OR HPX_WITH_SUPERVISION)
+    add_hpx_executable(
+      blackhole_come_and_go_test INTERNAL_FLAGS
+      SOURCES blackhole_come_and_go.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_executable(
+      blackhole_come_and_go_worker INTERNAL_FLAGS
+      SOURCES blackhole_come_and_go_worker.cpp blackhole_come_and_go.hpp
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    # The settings come from the environment, which the workers inherit, and
+    # each worker finds its node number itself, as AccretiX starts localities.
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_come_and_go
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(come_and_go_files ${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go)
+    set(come_and_go_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=3 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go
+      PROPERTIES ENVIRONMENT "${come_and_go_environment}"
+    )
+
+    # the same with the io threads of the parcelport progressing the transport
+    # instead of the worker threads (worker_progress = 0)
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_come_and_go_io
+      EXECUTABLE blackhole_come_and_go
+      PSEUDO_DEPS_NAME blackhole_come_and_go
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(come_and_go_io_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=3
+        HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_io
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+        HPX_PARCELPORT_BLACKHOLE_WORKER_PROGRESS=0
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_io
+      PROPERTIES ENVIRONMENT "${come_and_go_io_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_io
+      blackhole_come_and_go_worker
+    )
+
+    # the same with the settings on the command line, and the test giving each
+    # worker its node number
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_come_and_go_ranks
+      EXECUTABLE blackhole_come_and_go
+      PSEUDO_DEPS_NAME blackhole_come_and_go
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS "--files=${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go_ranks"
+           --nodes=3 --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go
+      blackhole_come_and_go_worker
+    )
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_come_and_go_ranks
+      blackhole_come_and_go_worker
+    )
+  endif()
+
+  # HPX's tests of localities that connect late, run unchanged with the
+  # Blackhole parcelport: they launch their workers as AccretiX launches
+  # localities (launch_connecting_locality) and pass no setting of the Blackhole
+  # parcelport. The settings come from each test's environment, which its
+  # workers inherit, and every worker finds its node number itself. The
+  # arguments are those HPX gives to the tests (in libs/full/agas and
+  # libs/full/runtime_components), including the priority 1000 for TCP: the
+  # Blackhole parcelport (priority 1001) is preferred anyway, and TCP starts the
+  # localities. Nothing checks yet that the calls of the tests go through the
+  # Blackhole parcelport. The settings are given to these tests only: the tests
+  # above pass their own (--files), which the environment would override.
+  set(late_tests decref_departed_locality locality_name locality_id_reuse)
+
+  set(late_tcp_settings --hpx:ini=hpx.parcel.tcp.priority=1000
+                        --hpx:ini=hpx.parcel.bootstrap=tcp
+  )
+
+  set(decref_departed_locality_THREADS 1)
+  set(decref_departed_locality_ARGS
+      --launch=$<TARGET_FILE:decref_departed_locality_worker>
+  )
+  set(decref_departed_locality_WORKER decref_departed_locality_worker)
+
+  set(locality_name_THREADS 2)
+
+  set(locality_id_reuse_THREADS 1)
+  set(locality_id_reuse_ARGS --launch=$<TARGET_FILE:locality_id_reuse_worker>)
+  set(locality_id_reuse_WORKER locality_id_reuse_worker)
+
+  if(HPX_WITH_FORCE_DISCONNECT OR HPX_WITH_SUPERVISION)
+    set(late_tests ${late_tests} find_symbols_lost_locality)
+
+    set(find_symbols_lost_locality_THREADS 1)
+    set(find_symbols_lost_locality_ARGS
+        --launch=$<TARGET_FILE:find_symbols_lost_locality_worker>
+    )
+    set(find_symbols_lost_locality_WORKER find_symbols_lost_locality_worker)
+  endif()
+
+  # the host a program is launched on needs a POSIX shell
+  if(NOT WIN32)
+    set(late_tests ${late_tests} launch_process_on_host)
+
+    set(launch_process_on_host_THREADS 1)
+    set(launch_process_on_host_ARGS
+        --launch=$<TARGET_FILE:launched_process_test>
+        --hpx:expect-connecting-localities
+    )
+    set(launch_process_on_host_WORKER launched_process_test)
+  endif()
+
+  foreach(test ${late_tests})
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_${test}
+      EXECUTABLE ${test}
+      PSEUDO_DEPS_NAME ${test}
+      LOCALITIES 1
+      THREADS_PER_LOCALITY ${${test}_THREADS}
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS ${${test}_ARGS} ${late_tcp_settings}
+    )
+
+    # three nodes and the host, on files of their own
+    set(late_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=3
+        HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${CMAKE_CURRENT_BINARY_DIR}/node_memory_${test}
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=2
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_${test}
+      PROPERTIES ENVIRONMENT "${late_environment}"
+    )
+
+    if(${test}_WORKER)
+      add_hpx_pseudo_dependencies(
+        tests.unit.modules.parcelport_blackhole.blackhole_${test}
+        ${${test}_WORKER}
+      )
+    endif()
+  endforeach()
 endif()

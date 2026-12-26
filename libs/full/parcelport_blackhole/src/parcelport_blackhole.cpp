@@ -104,8 +104,8 @@ struct hpx::traits::plugin_config_data<
             // nodes
             "host = ${HPX_PARCELPORT_BLACKHOLE_HOST:0}\n"
             // the number of this peer: 0 to nodes - 1 on the nodes, nodes on
-            // the host
-            "rank = ${HPX_PARCELPORT_BLACKHOLE_RANK:0}\n"
+            // the host; empty: found by the parcelport (see node_memory::init)
+            "rank = ${HPX_PARCELPORT_BLACKHOLE_RANK:}\n"
             // On a node /dev/bh-nodes or /dev/mem, empty: the first one if it
             // exists. On the host the card, /dev/tenstorrent/<n>, empty:
             // /dev/tenstorrent/0. Anything else is the prefix of files used
@@ -128,7 +128,12 @@ struct hpx::traits::plugin_config_data<
             "checksum = ${HPX_PARCELPORT_BLACKHOLE_CHECKSUM:1}\n"
             // all nodes compare their settings when they start
             "uniform_check = 1\n"
-            "worker_progress = 1\n"
+            // seconds the heartbeat of a peer that takes part may stand still
+            // before it is taken for dead, 0: never
+            "peer_timeout = ${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}\n"
+            // 1: the worker threads progress the transport from their
+            // background work, 0: the io threads of the parcelport do
+            "worker_progress = ${HPX_PARCELPORT_BLACKHOLE_WORKER_PROGRESS:1}\n"
             "sendimm = 1\n"
             "stop_timeout = 30\n";
     }
