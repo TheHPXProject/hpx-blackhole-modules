@@ -26,6 +26,7 @@
 #include <hpx/modules/functional.hpp>
 #include <hpx/modules/iterator_support.hpp>
 #include <hpx/modules/thread_support.hpp>
+#include <hpx/modules/threading_base.hpp>
 #include <hpx/tensix_algorithms/block_allocator.hpp>
 #include <hpx/tensix_algorithms/target_ptr.hpp>
 #include <hpx/tensix_algorithms/transfer.hpp>
@@ -55,6 +56,21 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             return f;
         }
+    }
+
+    // The chunk function that an algorithm gives to an executor, without the
+    // task size it may come with
+    HPX_CXX_CORE_EXPORT template <typename F>
+    constexpr F const& chunk_function(F const& f) noexcept
+    {
+        return f;
+    }
+
+    HPX_CXX_CORE_EXPORT template <typename F>
+    constexpr F const& chunk_function(
+        hpx::threads::detail::function_with_size<F> const& sized) noexcept
+    {
+        return sized.f;
     }
 
     // A function object, and the vector whose halo is updated after it, see
@@ -353,6 +369,17 @@ namespace hpx::tensix::experimental { namespace detail {
     {
     };
 
+    // for_each and for_each_n give their chunk function with its task size
+    template <typename Policy, typename F>
+    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
+        hpx::threads::detail::function_with_size<hpx::parallel::detail::
+                for_each_iteration<Policy, F, hpx::identity>>>>
+      : kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
+            hpx::parallel::detail::for_each_iteration<Policy, F,
+                hpx::identity>>>
+    {
+    };
+
     // what the two algorithms give to an executor
     template <typename Policy, typename F>
     struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
@@ -361,7 +388,8 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f_);
+            auto const& f =
+                detail::unwrap_function(detail::chunk_function(loop.f_).f_);
             if constexpr (is_halo_update_function<
                               std::decay_t<decltype(f)>>::value)
             {
