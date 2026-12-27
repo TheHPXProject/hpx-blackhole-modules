@@ -56,6 +56,7 @@ namespace hpx::parcelset::policies::blackhole {
     std::uint64_t node_memory::settings_ = 0;
     bool node_memory::uniform_check_ = true;
     node_memory::membership_type* node_memory::members_ = nullptr;
+    mailbox::mailbox_layout node_memory::layout_;
     std::thread node_memory::control_thread_;
     std::atomic<bool> node_memory::control_stop_{false};
     std::atomic<bool> node_memory::leaving_{false};
@@ -203,10 +204,24 @@ namespace hpx::parcelset::policies::blackhole {
         // scheduled). Set up and used like heartbeats.
         std::chrono::steady_clock::time_point last_step;
 
-        // The peers that the control thread has greeted late, so that it
-        // greets each once (see control_step). Set up by connect(), then
-        // used by the control thread alone.
-        std::vector<bool> greeted_late;
+        // The peers that connect() has seen to run: the control thread greets
+        // them. Only that thread greets, as only it knows whether a peer has
+        // been admitted or dropped meanwhile. A flag that publishes no other
+        // data, so relaxed accesses suffice.
+        std::unique_ptr<std::atomic<bool>[]> greet_first;
+
+        // The peers that this one has greeted before it has seen a token of
+        // theirs (at the start or late, see control_step), once each. Set up
+        // by connect(), then used by the control thread alone.
+        std::vector<bool> greeted;
+
+        // On a node: the hosts whose run has ended. A host's block is memory
+        // that the card's driver frees when the host's process ends, so
+        // nothing is written into it anymore, also if a new host starts: that
+        // one has another block, which a node that runs doesn't map. Set up
+        // by connect(), then used by the control thread, and by disconnect()
+        // after that thread has ended.
+        std::vector<bool> host_ended;
 
         // The token of each peer that this one has told it has dropped it,
         // so that it is told once. Set up by connect(), then used by the
@@ -220,7 +235,10 @@ namespace hpx::parcelset::policies::blackhole {
         // The settings that all peers have to agree on: whether parcels carry
         // checksums, and the number of host peers. A peer that hasn't written
         // them, or a program of another version, gives another value.
-        constexpr std::uint64_t settings_tag = 0x5e7700000000;
+        // The tag changes with every change of what the peers write into the
+        // control area, or of the locality's format: a program from before it
+        // is refused as one with other settings is.
+        constexpr std::uint64_t settings_tag = 0x5e7800000000;
         constexpr std::uint64_t settings_value(
             bool checksum, std::size_t hosts) noexcept
         {
@@ -260,6 +278,18 @@ namespace hpx::parcelset::policies::blackhole {
             hpx::atomic_thread_fence(std::memory_order_seq_cst);
             hpx::atomic_ref<std::uint64_t>(to).store(
                 value, std::memory_order_relaxed);
+        }
+
+        // Sets one of the counters of the mailboxes in a block to zero:
+        // offset is that of the produced or of the consumed counters, which
+        // are aligned (see mailbox_layout).
+        void clear_counter(unsigned char* const block, std::size_t const offset,
+            std::size_t const counter) noexcept
+        {
+            void* const counters = block + offset;
+            hpx::atomic_ref<std::uint32_t>(
+                static_cast<std::uint32_t*>(counters)[counter])
+                .store(0, std::memory_order_relaxed);
         }
 
         [[noreturn]] void fail(std::string const& what)
@@ -817,9 +847,12 @@ namespace hpx::parcelset::policies::blackhole {
     // can address it before (so no parcel to it goes through another
     // parcelport for want of this one). A peer that starts later greets this
     // one in turn, and is answered by the control thread.
-    void node_memory::connect(membership_type& members)
+    void node_memory::connect(
+        membership_type& members, mailbox::mailbox_layout const& layout)
     {
         using mailbox::member_state;
+
+        layout_ = layout;
 
         std::random_device random;
         std::uint64_t const token =
@@ -895,7 +928,9 @@ namespace hpx::parcelset::policies::blackhole {
         reserved.assign(n, false);
         reserved[rank_] = true;
         dropped_sent.assign(n, 0);
-        greeted_late.assign(n, false);
+        greeted.assign(n, false);
+        host_ended.assign(n, false);
+        greet_first = std::make_unique<std::atomic<bool>[]>(n);
         heartbeats.assign(n, heartbeat_seen{});
         auto const now = std::chrono::steady_clock::now();
         for (std::size_t node = 0; node != n; ++node)
@@ -922,11 +957,11 @@ namespace hpx::parcelset::policies::blackhole {
                     (is_host(node) && !is_host(rank_)));
         }
 
-        // Greet them (see greet)
+        // Have the control thread greet them (see greet)
         for (std::size_t node = 0; node != n; ++node)
         {
             if (runs[node])
-                greet(blocks_[node]);
+                greet_first[node].store(true, std::memory_order_relaxed);
         }
 
         // Wait for each to answer, and to be a member here as well. A peer
@@ -942,7 +977,7 @@ namespace hpx::parcelset::policies::blackhole {
         //
         // A peer that runs, but whose heartbeat has stood still while this
         // one watched (its control thread wasn't scheduled for
-        // liveness_window), isn't greeted here: the control thread greets
+        // liveness_window), isn't among them: the control thread greets
         // it once it sees the heartbeat count up (see control_step). So does
         // one that was waited for here in vain but runs after all.
         for (std::size_t node = 0; node != n; ++node)
@@ -968,6 +1003,10 @@ namespace hpx::parcelset::policies::blackhole {
                 {
                     break;
                 }
+                // read before the settings, which a peer that refuses this
+                // one because of them has written first
+                bool const refused =
+                    get(control_at(mine, node).dropped) == token;
                 if (uniform_check_ && get(control_at(mine, node).token) != 0)
                 {
                     std::uint64_t const theirs =
@@ -983,6 +1022,11 @@ namespace hpx::parcelset::policies::blackhole {
                             describe_settings(theirs));
                     }
                 }
+                // It leaves, and takes in nobody anymore, or it doesn't take
+                // part with other settings, which this one doesn't check
+                // (see control_step).
+                if (refused)
+                    break;
                 if (timed_out())
                 {
                     HPX_THROW_EXCEPTION(hpx::error::network_error,
@@ -1011,6 +1055,66 @@ namespace hpx::parcelset::policies::blackhole {
         put(control_at(block, rank_).settings, settings_);
         put(control_at(block, rank_).dropped, 0);
         put(control_at(block, rank_).token, tokens_[rank_]);
+    }
+
+    // Clears the counters of the mailboxes between this peer and the given
+    // one, right before a new run of that peer becomes a member. The mailbox
+    // has reset the pair when it dropped the earlier run (reset_pair in
+    // parcelport_mailbox's mailbox_array.hpp), but either side may have
+    // written after that:
+    //
+    //  - this run into the block of the peer: the new run cleared its block
+    //    when it started, and this one took the earlier run for a member
+    //    until it saw the new token. Only this peer writes the two counters
+    //    cleared there, all it wrote to the earlier run comes before this,
+    //    and the new run reads them only once it has made this one a member,
+    //    after which this one has sent nothing yet.
+    //  - the earlier run into this block, if its heartbeat only stood still
+    //    (see stopped()). It has ended now, as one process runs on a node.
+    //    The new run writes these two counters, but not before it has been
+    //    greeted. If this peer has greeted it already (both have started at
+    //    about the same time), it may have sent something: the counters are
+    //    left alone then. The new run has cleared the token here when it
+    //    started, before it wrote its own, so the token tells whether that
+    //    greeting has reached this run of the peer or an earlier one. What an
+    //    earlier run has left was cleared before the greeting in that case
+    //    (see control_step).
+    void node_memory::clear_pair(std::size_t const node) noexcept
+    {
+        // Ordered before what follows: greet() has a fence, and the peer
+        // becomes a member here with a release.
+        std::size_t const n = layout_.num_pes;
+        unsigned char* const theirs = blocks_[node];
+        clear_counter(theirs, layout_.produced_offset(), rank_ * n + node);
+        clear_counter(theirs, layout_.consumed_offset(), node * n + rank_);
+
+        bool const may_have_sent =
+            get(control_at(theirs, rank_).token) == tokens_[rank_];
+        if (!may_have_sent)
+            clear_received(node);
+    }
+
+    // Clears the two counters that the given peer writes into this block: the
+    // pages it has produced for this one, and those of this one it has
+    // consumed. Only while the peer can't have seen this run's token.
+    void node_memory::clear_received(std::size_t const node) noexcept
+    {
+        std::size_t const n = layout_.num_pes;
+        unsigned char* const mine = blocks_[rank_];
+        clear_counter(mine, layout_.produced_offset(), node * n + rank_);
+        clear_counter(mine, layout_.consumed_offset(), rank_ * n + node);
+    }
+
+    // Whether nothing but the word that it was dropped may be written into
+    // the block of the given peer anymore: on a node, a host that has ended
+    // (see host_ended), or that was taken for dead after it was admitted. It
+    // is never admitted again then.
+    bool node_memory::host_is_over(std::size_t const node) noexcept
+    {
+        return is_host(node) && !is_host(rank_) &&
+            (host_ended[node] ||
+                (tokens_[node] != 0 &&
+                    stopped_[node].load(std::memory_order_relaxed)));
     }
 
     // The control thread: once per control_period, until disconnect().
@@ -1051,7 +1155,17 @@ namespace hpx::parcelset::policies::blackhole {
                 reserved[node] = true;
             }
 
-            put(control_at(block, rank_).heartbeat, heartbeat_);
+            std::uint64_t const beat = get(control_at(mine, node).heartbeat);
+
+            // A host has ended if its heartbeat reads 0 (see disconnect), or
+            // counts from the start again: that is a new host.
+            if (is_host(node) && !is_host(rank_) &&
+                (beat == 0 || beat < heartbeats[node].value))
+            {
+                host_ended[node] = true;
+            }
+            if (!host_is_over(node))
+                put(control_at(block, rank_).heartbeat, heartbeat_);
 
             // The host says where its block is to every node that has
             // cleared it: a node that starts (see connect).
@@ -1070,7 +1184,6 @@ namespace hpx::parcelset::policies::blackhole {
             // run anymore (or is stopped, e.g. in a debugger) stands still.
             // A peer that is absent is never made gone: its heartbeat is
             // only what an earlier run left.
-            std::uint64_t const beat = get(control_at(mine, node).heartbeat);
             heartbeat_seen& seen = heartbeats[node];
             if (beat != seen.value)
             {
@@ -1086,10 +1199,31 @@ namespace hpx::parcelset::policies::blackhole {
             else if (peer_timeout_.count() != 0 &&
                 now - seen.changed > peer_timeout_)
             {
-                // Its run doesn't write anymore, whoever has made it gone
-                // (also HPX, with hpx::force_disconnect): its counters may
-                // be reset (see stopped()).
+                // Its run is taken for dead, whoever has made it gone (also
+                // HPX, with hpx::force_disconnect): its counters may be
+                // reset (see stopped()).
                 stopped_[node].store(true, std::memory_order_relaxed);
+            }
+
+            // A peer that has ended (its heartbeat reads 0, see disconnect)
+            // without entering its final barrier: its start has failed after
+            // this one had made it a member (another peer didn't answer it).
+            // It is over at once, also if peer_timeout_ is zero. One that
+            // has entered the barrier is dropped by the mailbox, once HPX has
+            // disconnected it and all it has sent was read. A host that was
+            // replaced by a new one has ended as well.
+            if ((beat == 0 || host_ended[node]) && !finished(node) &&
+                members_->state(node) != member_state::absent)
+            {
+                stopped_[node].store(true, std::memory_order_relaxed);
+                if (members_->make_gone(node))
+                {
+                    std::fprintf(stderr,
+                        "blackhole: peer %zu: peer %zu has ended without "
+                        "leaving\n",
+                        rank_, node);
+                    continue;
+                }
             }
             if (peer_timeout_.count() != 0 &&
                 now - seen.changed > peer_timeout_ && members_->make_gone(node))
@@ -1119,6 +1253,9 @@ namespace hpx::parcelset::policies::blackhole {
             // themselves are still there: only this parcelport doesn't
             // connect them anymore.
             //
+            // The peer also says so if this one has greeted it when it was
+            // about to leave: it doesn't admit this one then.
+            //
             // Not while this one leaves: the peers drop it then once they
             // have read all it sent, which its final barrier waits for (see
             // barrier). A word left by an earlier run of the peer is cleared
@@ -1131,14 +1268,19 @@ namespace hpx::parcelset::policies::blackhole {
                 if (members_->make_gone(node))
                 {
                     std::fprintf(stderr,
-                        "blackhole: peer %zu: peer %zu has taken this one for "
-                        "dead (its heartbeat stood still there for longer than "
-                        "hpx.parcel.blackhole.peer_timeout), the two don't "
-                        "exchange messages anymore\n",
+                        "blackhole: peer %zu: peer %zu has dropped this one "
+                        "(it "
+                        "leaves, or this one's heartbeat stood still there for "
+                        "longer than hpx.parcel.blackhole.peer_timeout), the "
+                        "two don't exchange messages anymore\n",
                         rank_, node);
                     continue;
                 }
             }
+
+            // its block is gone: no word that it was dropped, no greeting
+            if (host_ended[node])
+                continue;
 
             // A run of the peer that was a member and has been dropped by
             // the mailbox: it has left (or died), and the mailbox has read
@@ -1161,27 +1303,59 @@ namespace hpx::parcelset::policies::blackhole {
             // this one
             std::uint64_t const theirs = get(control_at(mine, node).token);
 
-            // A peer that runs, but that has neither greeted this one nor been
-            // answered by it: connect() hasn't greeted it, as its heartbeat
-            // stood still while connect() watched, and it doesn't greet this
-            // one, as it ran before. Greet it, once, as connect() does: it
-            // answers as it answers a peer that starts. One that starts after
-            // this one greets this one itself within liveness_window, before
-            // late_greeting has passed. A peer that connect() has greeted is
-            // greeted again with the same token: it has seen the token
-            // already, and doesn't answer twice. Peers that have exchanged
-            // tokens with this one before (tokens_ isn't 0) aren't greeted:
-            // one that has been dropped stays dropped.
-            if (theirs == 0 && !greeted_late[node] && tokens_[node] == 0 &&
-                seen.changed == now && now - seen.counting > late_greeting &&
+            // Greet, once, a peer that runs and has neither greeted this one
+            // nor been answered by it: one that connect() has seen to run, or
+            // one it has missed, as the peer's heartbeat stood still while
+            // connect() watched. The latter doesn't greet this one, as it ran
+            // before; it answers as it answers a peer that starts. One that
+            // starts after this one greets this one itself within
+            // liveness_window, before late_greeting has passed. Peers that
+            // have exchanged tokens with this one before (tokens_ isn't 0)
+            // aren't greeted: one that has been dropped stays dropped, and
+            // greeting it again would clear the word that tells it so.
+            bool const late =
+                seen.changed == now && now - seen.counting > late_greeting;
+            if (theirs == 0 && !greeted[node] && tokens_[node] == 0 &&
+                (late || greet_first[node].load(std::memory_order_relaxed)) &&
                 members_->state(node) == member_state::absent)
             {
+                // Nobody has this run's token yet, so whatever is counted
+                // here was written by an earlier run of the peer, which took
+                // this one for its predecessor.
+                clear_received(node);
                 greet(block);
-                greeted_late[node] = true;
+                greeted[node] = true;
             }
 
             if (theirs == 0 || theirs == get(tokens_[node]))
                 continue;
+
+            // A new run of a peer this one has exchanged messages with: the
+            // earlier run is over. Its messages stop, and once none is in
+            // progress the mailbox resets the counters of the pair and makes
+            // it absent (reset_gone_peers() in parcelport_mailbox's
+            // peer_reset.hpp). Until then the new run waits for its answer,
+            // and this looks again next time.
+            // One process runs on a node: a new run means that the earlier
+            // one has ended, and writes nothing here anymore (see stopped()).
+            // Also if this one leaves or the settings differ: the final
+            // barrier would wait for the earlier run otherwise.
+            stopped_[node].store(true, std::memory_order_relaxed);
+            if (members_->make_gone(node))
+                continue;
+            if (members_->state(node) != member_state::absent)
+                continue;
+
+            // This one leaves: it doesn't take part long enough for a new
+            // member. With the token taken, the peer is told next time that
+            // it was dropped (above), and goes on without this one (see
+            // connect).
+            if (leaving_.load(std::memory_order_relaxed))
+            {
+                hpx::atomic_ref<std::uint64_t>(tokens_[node])
+                    .store(theirs, std::memory_order_release);
+                continue;
+            }
 
             // The settings were written before its token, so they have
             // arrived. With other settings it isn't answered, only greeted
@@ -1204,29 +1378,16 @@ namespace hpx::parcelset::policies::blackhole {
                 continue;
             }
 
-            // A new run of a peer this one has exchanged messages with: the
-            // earlier run is over. Its messages stop, and once none is in
-            // progress the mailbox resets the counters of the pair and makes
-            // it absent (reset_gone_peers() in parcelport_mailbox's
-            // peer_reset.hpp). Until then the new run waits for its answer,
-            // and this looks again next time.
-            // One process runs on a node: a new run means that the earlier
-            // one has ended, and writes nothing here anymore (see stopped()).
-            stopped_[node].store(true, std::memory_order_relaxed);
-            if (members_->make_gone(node))
-                continue;
-            if (members_->state(node) != member_state::absent)
-                continue;
-
-            // Absent, with nothing left of an earlier run: greet it back, the
-            // settings first, make it a member, and only then answer it, see
-            // connect. It writes nothing here before it has the answer.
+            // Absent, with nothing left of an earlier run: clear what was
+            // written since (see clear_pair), greet it back, the settings
+            // first, make it a member, and only then answer it, see connect.
             //
             // Its token is its generation in the membership (join), which
             // the localities of its run carry. The change fails if an HPX
             // worker thread has changed its state meanwhile; its token isn't
             // taken then, so that its greeting is looked at again next time.
             // barrier() reads tokens_ only for members, see there.
+            clear_pair(node);
             if (!members_->join(node, theirs))
             {
                 continue;
@@ -1262,11 +1423,19 @@ namespace hpx::parcelset::policies::blackhole {
         // This run is over: a heartbeat of 0 tells the peers, so that one
         // that joins now doesn't wait for an answer from this one (see
         // connect). The control thread counts from 1, so a run never writes
-        // 0 before. Only into the blocks it wrote its heartbeat into.
+        // 0 before. Only into the blocks it wrote its heartbeat into, and
+        // not into that of a host that is over (see host_is_over).
         for (std::size_t node = 0; node != blocks_.size(); ++node)
         {
-            if (node != rank_ && blocks_[node] != nullptr && reserved[node])
-                put(control_at(blocks_[node], rank_).heartbeat, 0);
+            if (node == rank_ || blocks_[node] == nullptr || !reserved[node])
+                continue;
+            if (host_is_over(node) ||
+                (is_host(node) && !is_host(rank_) &&
+                    get(control_at(blocks_[rank_], node).heartbeat) == 0))
+            {
+                continue;
+            }
+            put(control_at(blocks_[node], rank_).heartbeat, 0);
         }
     }
 
@@ -1311,8 +1480,7 @@ namespace hpx::parcelset::policies::blackhole {
 
     // A peer that has finished writes only its heartbeat into this block,
     // which the mailbox doesn't read. The flag is set by the control thread
-    // (see control_step); relaxed is enough: it publishes nothing, it only
-    // says that no write of the old run is still to come.
+    // (see control_step); relaxed is enough: it publishes nothing.
     bool node_memory::stopped(std::size_t const node) noexcept
     {
         return finished(node) || stopped_[node].load(std::memory_order_relaxed);
@@ -1331,6 +1499,10 @@ namespace hpx::parcelset::policies::blackhole {
     // others leave: told only to the members, none of them would learn that
     // the others have finished, and their sends to each other would stall
     // until the heartbeat timeout made them gone.
+    //
+    // Only peers that were told are waited for: the control thread may just
+    // be admitting one more (it admits none after that). That one doesn't
+    // know that this one leaves, and drops it once this one has ended.
     void node_memory::barrier() noexcept
     {
         if (members_ == nullptr)
@@ -1339,10 +1511,12 @@ namespace hpx::parcelset::policies::blackhole {
         // from now on the peers drop this one in order (see control_step)
         leaving_.store(true, std::memory_order_relaxed);
         ++barriers_;
+        std::vector<bool> told(blocks_.size());
         for (std::size_t node = 0; node != blocks_.size(); ++node)
         {
             if (!members_->reachable(node))
                 continue;
+            told[node] = true;
             put(control_at(blocks_[node], rank_).barrier,
                 tokens_[rank_] + barriers_);
         }
@@ -1351,7 +1525,7 @@ namespace hpx::parcelset::policies::blackhole {
             // how far that node is ahead, a huge number for an old token
             auto& theirs = control_at(blocks_[rank_], node).barrier;
             auto& dropped = control_at(blocks_[rank_], node).dropped;
-            while (members_->is_member(node) &&
+            while (told[node] && members_->is_member(node) &&
                 get(theirs) - (get(tokens_[node]) + barriers_) > 1 &&
                 get(dropped) != tokens_[rank_])
             {

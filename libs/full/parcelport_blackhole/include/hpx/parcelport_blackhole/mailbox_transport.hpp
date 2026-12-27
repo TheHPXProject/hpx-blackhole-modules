@@ -81,7 +81,7 @@ namespace hpx::parcelset::policies::blackhole {
                     layout.num_pes, layout.bytes(),
                     node_memory::smallest_block());
             }
-            node_memory::connect(members);
+            node_memory::connect(members, layout);
             return base_ = node_memory::block(layout.my_pe);
         }
 
@@ -92,9 +92,9 @@ namespace hpx::parcelset::policies::blackhole {
             return node_memory::finished(pe);
         }
 
-        // The run of a peer can't write into this block anymore once a new
-        // run of it has started, its heartbeat has stood still, or it has
-        // finished (see node_memory::stopped).
+        // The run of a peer is over once a new run of it has started, it has
+        // ended or finished, or its heartbeat has stood still (see
+        // node_memory::stopped).
         static bool stopped(std::size_t const pe) noexcept
         {
             return node_memory::stopped(pe);

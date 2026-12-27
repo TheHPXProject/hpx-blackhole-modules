@@ -106,7 +106,17 @@ namespace hpx::parcelset::policies::blackhole {
         // and wait until each has made this one a member and has become one
         // here. A node waits for the host as well, which has to run. Starts
         // the control thread, which keeps 'members' up to date from then on.
-        static void connect(membership_type& members);
+        // The layout says where the counters of the mailboxes are in a block:
+        // those of a pair are cleared when a new run of the peer joins (see
+        // clear_pair in the source).
+        static void connect(
+            membership_type& members, mailbox::mailbox_layout const& layout);
+
+        // where the mailboxes are in every block, as given to connect()
+        static mailbox::mailbox_layout const& layout() noexcept
+        {
+            return layout_;
+        }
 
         // Whether this peer exchanges messages with the given one: it is a
         // member here, or one that is leaving (see mailbox::membership). A
@@ -130,11 +140,17 @@ namespace hpx::parcelset::policies::blackhole {
         // leaves has sent, and drops it).
         static bool finished(std::size_t node) noexcept;
 
-        // Whether the run of a peer can't write into this block anymore: a
-        // new run of it has started (one process per node), its heartbeat
-        // has stood still for peer_timeout, or it has finished (it writes
-        // only its heartbeat then). The mailbox resets the counters of a
-        // gone peer only then (see mailbox_array::peer_stopped).
+        // Whether the run of a peer is over as far as this one can tell: a
+        // new run of it has started (one process per node), it has ended, it
+        // has finished (it writes only its heartbeat then), or its heartbeat
+        // has stood still for peer_timeout. The mailbox resets the counters
+        // of a gone peer only then (see mailbox_array::peer_stopped).
+        //
+        // A heartbeat that stands still is no proof: a process that was only
+        // stopped goes on later, and may still write what it was about to
+        // write. That is harmless while the peer isn't reachable, as nobody
+        // reads its counters, and they are cleared once more before its next
+        // run joins (see clear_pair in the source).
         static bool stopped(std::size_t node) noexcept;
 
         // Undo what init and connect changed outside this process: a node
@@ -159,7 +175,7 @@ namespace hpx::parcelset::policies::blackhole {
         // each peer; the latter only written by the control thread once it
         // runs
         static std::vector<std::uint64_t> tokens_;
-        // per peer: its run can't write here anymore (see stopped()); set by
+        // per peer: its run is over as far as known (see stopped()); set by
         // the control thread, cleared when the peer joins again, read by
         // HPX worker threads
         static std::unique_ptr<std::atomic<bool>[]> stopped_;
@@ -174,7 +190,11 @@ namespace hpx::parcelset::policies::blackhole {
         static void control_loop();
         static void control_step();
         static void greet(unsigned char* block) noexcept;
+        static bool host_is_over(std::size_t node) noexcept;
+        static void clear_pair(std::size_t node) noexcept;
+        static void clear_received(std::size_t node) noexcept;
         static membership_type* members_;
+        static mailbox::mailbox_layout layout_;
         static std::thread control_thread_;
         static std::atomic<bool> control_stop_;
         static std::uint64_t heartbeat_;
