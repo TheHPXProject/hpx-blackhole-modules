@@ -243,7 +243,8 @@ namespace hpx::tensix::experimental { namespace detail {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f_);
+            auto const& iteration = detail::chunk_function(loop.f_);
+            auto const& f = detail::unwrap_function(iteration.f_);
             using function = std::decay_t<decltype(f)>;
             if constexpr (is_halo_update_function<function>::value)
             {
@@ -254,7 +255,7 @@ namespace hpx::tensix::experimental { namespace detail {
             else
             {
                 return for_each_chunk_kernel<function,
-                    tiles_rule_t<Policy, decltype(loop.f_.f_)>>{
+                    tiles_rule_t<Policy, decltype(iteration.f_)>>{
                     {f, &targets, nullptr}};
             }
         }
