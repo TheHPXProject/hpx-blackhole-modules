@@ -76,6 +76,39 @@ if(HPX_WITH_PARCELPORT_TCP)
          --hpx:ini=hpx.parcel.fast_path!=-1
   )
 
+  # the files of the tests below, each adds a name of its own
+  set(come_and_go_files ${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go)
+
+  # How the host takes in the runs of a node, step by step: the test plays the
+  # node itself. The heartbeat timeout is switched off, so that only what the
+  # node writes makes the host drop it.
+  add_hpx_executable(
+    blackhole_rejoin_test INTERNAL_FLAGS
+    SOURCES blackhole_rejoin.cpp blackhole_come_and_go.hpp
+    EXCLUDE_FROM_ALL
+    FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+  )
+
+  add_hpx_unit_test(
+    "modules.parcelport_blackhole" blackhole_rejoin
+    LOCALITIES 1
+    THREADS_PER_LOCALITY 2
+    PARCELPORTS tcp
+    RUN_SERIAL
+    TIMEOUT 300
+  )
+
+  set(rejoin_environment
+      HPX_PARCELPORT_BLACKHOLE_NODES=1 HPX_PARCELPORT_BLACKHOLE_HOST=1
+      HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_rejoin
+      HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=0
+  )
+
+  set_tests_properties(
+    tests.unit.modules.parcelport_blackhole.blackhole_rejoin
+    PROPERTIES ENVIRONMENT "${rejoin_environment}"
+  )
+
   # Nodes that join a running application, leave it, die and start again: the
   # test is the host, and launches the worker as nodes that connect to it.
   if(HPX_WITH_FORCE_DISCONNECT OR HPX_WITH_SUPERVISION)
@@ -106,7 +139,6 @@ if(HPX_WITH_PARCELPORT_TCP)
       ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
     )
 
-    set(come_and_go_files ${CMAKE_CURRENT_BINARY_DIR}/node_memory_come_and_go)
     set(come_and_go_environment
         HPX_PARCELPORT_BLACKHOLE_NODES=3 HPX_PARCELPORT_BLACKHOLE_HOST=1
         HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}
@@ -251,71 +283,39 @@ if(HPX_WITH_PARCELPORT_TCP)
 
     # Nodes that HPX's failure detection has fenced: one that runs stays
     # connected, one that is stopped (SIGSTOP) is dropped long before the
-    # heartbeat timeout. HPX records lost localities only with one of these.
-    if(HPX_WITH_FORCE_DISCONNECT OR HPX_WITH_SUPERVISION)
-      add_hpx_executable(
-        blackhole_fenced_test INTERNAL_FLAGS
-        SOURCES blackhole_fenced.cpp blackhole_come_and_go.hpp
-        DEPENDENCIES process_component
-        EXCLUDE_FROM_ALL
-        FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
-      )
-
-      add_hpx_unit_test(
-        "modules.parcelport_blackhole" blackhole_fenced
-        LOCALITIES 1
-        THREADS_PER_LOCALITY 2
-        PARCELPORTS tcp
-        RUN_SERIAL
-        TIMEOUT 300
-        ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
-      )
-
-      set(fenced_environment
-          HPX_PARCELPORT_BLACKHOLE_NODES=2 HPX_PARCELPORT_BLACKHOLE_HOST=1
-          HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_fenced
-          HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=30
-      )
-
-      set_tests_properties(
-        tests.unit.modules.parcelport_blackhole.blackhole_fenced
-        PROPERTIES ENVIRONMENT "${fenced_environment}"
-      )
-
-      add_hpx_pseudo_dependencies(
-        tests.unit.modules.parcelport_blackhole.blackhole_fenced
-        blackhole_come_and_go_worker
-      )
-    endif()
-
-    # How the host takes in the runs of a node, step by step: the test plays the
-    # node itself. The heartbeat timeout is switched off, so that only what the
-    # node writes makes the host drop it.
+    # heartbeat timeout.
     add_hpx_executable(
-      blackhole_rejoin_test INTERNAL_FLAGS
-      SOURCES blackhole_rejoin.cpp blackhole_come_and_go.hpp
+      blackhole_fenced_test INTERNAL_FLAGS
+      SOURCES blackhole_fenced.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
       EXCLUDE_FROM_ALL
       FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
     )
 
     add_hpx_unit_test(
-      "modules.parcelport_blackhole" blackhole_rejoin
+      "modules.parcelport_blackhole" blackhole_fenced
       LOCALITIES 1
       THREADS_PER_LOCALITY 2
       PARCELPORTS tcp
       RUN_SERIAL
       TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
     )
 
-    set(rejoin_environment
-        HPX_PARCELPORT_BLACKHOLE_NODES=1 HPX_PARCELPORT_BLACKHOLE_HOST=1
-        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_rejoin
-        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=0
+    set(fenced_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=2 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_fenced
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=30
     )
 
     set_tests_properties(
-      tests.unit.modules.parcelport_blackhole.blackhole_rejoin
-      PROPERTIES ENVIRONMENT "${rejoin_environment}"
+      tests.unit.modules.parcelport_blackhole.blackhole_fenced
+      PROPERTIES ENVIRONMENT "${fenced_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_fenced
+      blackhole_come_and_go_worker
     )
 
     # How fast HPX notices that a node has aborted, with supervision set up as

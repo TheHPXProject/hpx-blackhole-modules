@@ -45,6 +45,10 @@ Requirements
   * ``/dev/bh-nodes``, a kernel module that offers just these blocks,
   * ``/dev/mem``, which needs root.
 
+* Everything on the nodes built with ``-march=rv64gcv``: the parcelport copies
+  into the other nodes' memory with the vector instructions of the X280 cores.
+  Without them it falls back to 8-byte stores and is much slower; its
+  configuration warns then.
 * With the host: one locality on the host, with access to the card's device
   ``/dev/tenstorrent/<n>`` (no root). The nodes need root then, to point their
   window at the host's block, also with ``/dev/bh-nodes``. The host opens the
@@ -156,7 +160,9 @@ else is the same as on the card: the start, the messages and the end. The tests
 of this module do this, so they need no card.
 
 The test ``blackhole_remote_actions_host`` runs four nodes and the host this
-way.
+way. Most tests of localities that come and go (``blackhole_come_and_go`` and
+others) need HPX to be built with ``HPX_WITH_SUPERVISION`` or
+``HPX_WITH_FORCE_DISCONNECT``, ``blackhole_abort_detection`` needs the former.
 
 This doesn't test what only the card has: the windows into the memory of the
 other nodes and of the host, and the order in which writes arrive there.

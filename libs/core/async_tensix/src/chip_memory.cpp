@@ -5,11 +5,11 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <hpx/config.hpp>
+#include <hpx/async_tensix/chip_memory.hpp>
 #include <hpx/async_tensix/detail/tensix_tile.hpp>
 #include <hpx/modules/execution_base.hpp>
 #include <hpx/modules/type_support.hpp>
 
-#include "chip_memory.hpp"
 #include "l2cpu_window.hpp"
 
 #include <algorithm>

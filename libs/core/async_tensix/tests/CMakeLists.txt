@@ -31,7 +31,7 @@ if(HPX_WITH_TESTS)
       modules.async_tensix
       HEADERS ${async_tensix_headers}
       HEADER_ROOT ${PROJECT_SOURCE_DIR}/include
-      DEPENDENCIES hpx_async_tensix
+      DEPENDENCIES hpx_async_tensix ${async_tensix_replay_dependencies}
     )
   endif()
 endif()

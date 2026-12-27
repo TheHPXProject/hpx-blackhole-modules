@@ -237,13 +237,14 @@ namespace hpx::tensix::experimental { namespace detail {
     // updates (see update_halo_after)
     template <typename Policy, typename F>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
-        hpx::parallel::detail::for_each_iteration<Policy, F, hpx::identity>>>
+    struct chunk_kernel_of<void,
+        hpx::parallel::detail::for_each_iteration<Policy, F, hpx::identity>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f_);
+            auto const& f = detail::unwrap_function(iteration.f_);
             using function = std::decay_t<decltype(f)>;
             if constexpr (is_halo_update_function<function>::value)
             {
@@ -254,7 +255,7 @@ namespace hpx::tensix::experimental { namespace detail {
             else
             {
                 return for_each_chunk_kernel<function,
-                    tiles_rule_t<Policy, decltype(loop.f_.f_)>>{
+                    tiles_rule_t<Policy, decltype(iteration.f_)>>{
                     {f, &targets, nullptr}};
             }
         }
@@ -723,12 +724,13 @@ namespace hpx::tensix::experimental { namespace detail {
     // the chunks of hpx::reduce
     template <typename Policy, typename T, typename Reduce>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
-        hpx::threads::detail::function_with_size<hpx::parallel::detail::
-                reduce_iteration<Policy, T, Reduce, hpx::identity>>>>
+    struct chunk_kernel_of<T,
+        hpx::parallel::detail::reduce_iteration<Policy, T, Reduce,
+            hpx::identity>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
             static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
                 "hpx::reduce and hpx::transform_reduce with tensix_executor "
@@ -736,7 +738,7 @@ namespace hpx::tensix::experimental { namespace detail {
                 "take packs: mark the reduction with hpx::simd_safe (see "
                 "hpx::traits::is_simd_safe)");
             return reduce_chunk_kernel<T, device_operation_t<Reduce, T>>{
-                {{detail::device_operation<Reduce, T>(loop.f_.f.r_), &targets,
+                {{detail::device_operation<Reduce, T>(iteration.r_), &targets,
                     nullptr}}};
         }
     };
@@ -744,12 +746,11 @@ namespace hpx::tensix::experimental { namespace detail {
     // the chunks of hpx::copy and hpx::copy_n
     template <typename Result, typename Policy>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<
-            hpx::parallel::detail::copy_iteration<Policy>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::copy_iteration<Policy>>
     {
-        template <typename Loop>
-        static auto call(Loop const&, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(Iteration const&, std::vector<target> const& targets)
         {
             return copy_chunk_kernel{{copy_tag{}, &targets, nullptr}};
         }
@@ -758,16 +759,16 @@ namespace hpx::tensix::experimental { namespace detail {
     // the chunks of hpx::fill and hpx::fill_n
     template <typename Result, typename Policy, typename T>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<
-            hpx::parallel::detail::fill_n_iteration<Policy, T>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::fill_n_iteration<Policy, T>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            using function = std::decay_t<decltype(loop.f_.f)>;
+            using function = std::decay_t<decltype(iteration)>;
             return fill_chunk_kernel<function>{
-                {{loop.f_.f, &targets, nullptr}}};
+                {{iteration, &targets, nullptr}}};
         }
     };
 
@@ -776,14 +777,14 @@ namespace hpx::tensix::experimental { namespace detail {
     template <typename Result, typename Policy, typename Op, typename Proj>
         requires(names_tile_backend_v<Policy> &&
             std::is_same_v<std::decay_t<Proj>, hpx::identity>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<
-            hpx::parallel::detail::count_iteration<Policy, Op, Proj>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::count_iteration<Policy, Op, Proj>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& op = detail::unwrap_function(loop.f_.f.op_);
+            auto const& op = detail::unwrap_function(iteration.op_);
             return count_chunk_kernel<std::decay_t<decltype(op)>,
                 tiles_rule_t<Policy, Op>>{{{op, &targets, nullptr}}};
         }
@@ -793,35 +794,36 @@ namespace hpx::tensix::experimental { namespace detail {
     template <typename Policy, typename T, typename Reduce, typename Convert>
         requires(names_tile_backend_v<Policy> &&
             !std::is_same_v<Convert, hpx::identity>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
-        hpx::threads::detail::function_with_size<hpx::parallel::detail::
-                reduce_iteration<Policy, T, Reduce, Convert>>>>
+    struct chunk_kernel_of<T,
+        hpx::parallel::detail::reduce_iteration<Policy, T, Reduce, Convert>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
             static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
                 "hpx::reduce and hpx::transform_reduce with tensix_executor "
                 "run on the tiles with par_simd, or with reductions that may "
                 "take packs: mark the reduction with hpx::simd_safe (see "
                 "hpx::traits::is_simd_safe)");
-            auto const& conv = detail::unwrap_function(loop.f_.f.conv_);
+            auto const& conv = detail::unwrap_function(iteration.conv_);
             return transform_reduce_chunk_kernel<T,
                 device_operation_t<Reduce, T>, std::decay_t<decltype(conv)>,
                 tiles_rule_t<Policy, Convert>>{{{conv, &targets, nullptr}},
-                detail::device_operation<Reduce, T>(loop.f_.f.r_)};
+                detail::device_operation<Reduce, T>(iteration.r_)};
         }
     };
 
     // the chunks of hpx::transform_reduce with two inputs
     template <typename Policy, typename T, typename Reduce, typename Convert>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<T,
-        hpx::threads::detail::function_with_size<hpx::parallel::detail::
-                reduce_binary_iteration<Policy, T, Reduce, Convert>>>>
+    struct chunk_kernel_of<T,
+        hpx::parallel::detail::reduce_binary_iteration<Policy, T, Reduce,
+            Convert>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
             static_assert(takes_tiles_v<is_vectorpack_v<Policy>, Reduce, T>,
                 "hpx::reduce and hpx::transform_reduce with tensix_executor "
@@ -831,26 +833,26 @@ namespace hpx::tensix::experimental { namespace detail {
             return transform_reduce_chunk_kernel<T,
                 device_operation_t<Reduce, T>, device_operation_t<Convert, T>,
                 tiles_rule_t<Policy, Convert>>{
-                {{detail::device_operation<Convert, T>(loop.f_.f.conv_),
+                {{detail::device_operation<Convert, T>(iteration.conv_),
                     &targets, nullptr}},
-                detail::device_operation<Reduce, T>(loop.f_.f.r_)};
+                detail::device_operation<Reduce, T>(iteration.r_)};
         }
     };
 
     // the chunks of hpx::transform with one input and without projection
     template <typename Result, typename Policy, typename F>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<hpx::parallel::detail::
-                transform_iteration<Policy, F, hpx::identity>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::transform_iteration<Policy, F, hpx::identity>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f.f_);
+            auto const& f = detail::unwrap_function(iteration.f_);
             using function = std::decay_t<decltype(f)>;
             return transform_chunk_kernel<function,
-                tiles_rule_t<Policy, decltype(loop.f_.f.f_)>>{
+                tiles_rule_t<Policy, decltype(iteration.f_)>>{
                 {f, &targets, nullptr}};
         }
     };
@@ -858,18 +860,18 @@ namespace hpx::tensix::experimental { namespace detail {
     // the chunks of hpx::transform with two inputs and without projections
     template <typename Result, typename Policy, typename F>
         requires(names_tile_backend_v<Policy>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<
-            hpx::parallel::detail::transform_binary_iteration<Policy, F,
-                hpx::identity, hpx::identity>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::transform_binary_iteration<Policy, F,
+            hpx::identity, hpx::identity>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f.f_);
+            auto const& f = detail::unwrap_function(iteration.f_);
             using function = std::decay_t<decltype(f)>;
             return transform_chunk_kernel<function,
-                tiles_rule_t<Policy, decltype(loop.f_.f.f_)>>{
+                tiles_rule_t<Policy, decltype(iteration.f_)>>{
                 {f, &targets, nullptr}};
         }
     };
@@ -880,20 +882,20 @@ namespace hpx::tensix::experimental { namespace detail {
         typename Proj>
         requires(names_tile_backend_v<Policy> &&
             std::is_same_v<Proj, hpx::identity> && !std::is_array_v<T>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<
-            hpx::parallel::detail::replace_if_iteration<Policy, F, T, Proj>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::replace_if_iteration<Policy, F, T, Proj>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& it = loop.f_.f;
-            auto const& pred = detail::unwrap_function(it.f_);
+            auto const& pred = detail::unwrap_function(iteration.f_);
             using function = replace_function<std::decay_t<decltype(pred)>, T>;
             return replace_chunk_kernel<typename function::type, T,
                 tiles_rule_t<Policy, F>>{
-                {function::get(pred, it.new_value_.get()), &targets, nullptr},
-                it.new_value_.get()};
+                {function::get(pred, iteration.new_value_.get()), &targets,
+                    nullptr},
+                iteration.new_value_.get()};
         }
     };
 
@@ -903,20 +905,20 @@ namespace hpx::tensix::experimental { namespace detail {
         typename Proj>
         requires(names_tile_backend_v<Policy> &&
             std::is_same_v<Proj, hpx::identity> && !std::is_array_v<T>)
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-        hpx::threads::detail::function_with_size<hpx::parallel::detail::
-                replace_copy_if_iteration<Policy, F, T, Proj>>>>
+    struct chunk_kernel_of<Result,
+        hpx::parallel::detail::replace_copy_if_iteration<Policy, F, T, Proj>>
     {
-        template <typename Loop>
-        static auto call(Loop const& loop, std::vector<target> const& targets)
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
         {
-            auto const& it = loop.f_.f;
-            auto const& pred = detail::unwrap_function(it.f_);
+            auto const& pred = detail::unwrap_function(iteration.f_);
             using function = replace_function<std::decay_t<decltype(pred)>, T>;
             return replace_copy_chunk_kernel<typename function::type, T,
                 tiles_rule_t<Policy, F>>{
-                {function::get(pred, it.new_value_.get()), &targets, nullptr},
-                it.new_value_.get()};
+                {function::get(pred, iteration.new_value_.get()), &targets,
+                    nullptr},
+                iteration.new_value_.get()};
         }
     };
 }}    // namespace hpx::tensix::experimental::detail

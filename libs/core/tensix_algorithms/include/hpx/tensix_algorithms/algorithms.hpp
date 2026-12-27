@@ -26,6 +26,7 @@
 #include <hpx/modules/functional.hpp>
 #include <hpx/modules/iterator_support.hpp>
 #include <hpx/modules/thread_support.hpp>
+#include <hpx/modules/threading_base.hpp>
 #include <hpx/tensix_algorithms/block_allocator.hpp>
 #include <hpx/tensix_algorithms/target_ptr.hpp>
 #include <hpx/tensix_algorithms/transfer.hpp>
@@ -55,6 +56,21 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             return f;
         }
+    }
+
+    // The chunk function that an algorithm gives to an executor, without the
+    // task size it may come with
+    HPX_CXX_CORE_EXPORT template <typename F>
+    constexpr F const& chunk_function(F const& f) noexcept
+    {
+        return f;
+    }
+
+    HPX_CXX_CORE_EXPORT template <typename F>
+    constexpr F const& chunk_function(
+        hpx::threads::detail::function_with_size<F> const& sized) noexcept
+    {
+        return sized.f;
     }
 
     // A function object, and the vector whose halo is updated after it, see
@@ -343,25 +359,46 @@ namespace hpx::tensix::experimental { namespace detail {
         }
     };
 
-    // HPX's partitioners may name the chunk function as a reference (they
-    // forward an lvalue); the object holds a copy either way
-    template <typename Result, typename F>
-    struct kernel_of<
-        hpx::parallel::util::detail::partitioner_iteration<Result, F&>>
-      : kernel_of<hpx::parallel::util::detail::partitioner_iteration<Result,
-            std::remove_const_t<F>>>
+    // The kernel for the chunks of an algorithm. Iteration is the function
+    // object of the algorithm that runs one chunk (for_each_iteration and the
+    // others), without a task size. Each algorithm that runs on Tensix cores
+    // has a specialization.
+    template <typename Result, typename Iteration>
+    struct chunk_kernel_of
     {
+        // depends on Iteration, so that it fails only if it is used
+        static_assert(sizeof(Iteration) == 0,
+            "tensix_executor can't run this algorithm, or not with these "
+            "arguments (for instance a projection)");
     };
 
-    // what the two algorithms give to an executor
-    template <typename Policy, typename F>
-    struct kernel_of<hpx::parallel::util::detail::partitioner_iteration<void,
-        hpx::parallel::detail::for_each_iteration<Policy, F, hpx::identity>>>
+    // What the algorithms give to an executor. This is the only place that
+    // knows of the task size around an iteration, so an algorithm can give one
+    // or not. The partitioners may name the function object as a reference
+    // (they forward an lvalue); the loop holds a copy either way.
+    template <typename Result, typename F>
+    struct kernel_of<
+        hpx::parallel::util::detail::partitioner_iteration<Result, F>>
     {
         template <typename Loop>
         static auto call(Loop const& loop, std::vector<target> const& targets)
         {
-            auto const& f = detail::unwrap_function(loop.f_.f_);
+            auto const& iteration = detail::chunk_function(loop.f_);
+            return chunk_kernel_of<Result,
+                std::decay_t<decltype(iteration)>>::call(iteration, targets);
+        }
+    };
+
+    // the chunks of hpx::for_each and hpx::for_each_n without projection
+    template <typename Policy, typename F>
+    struct chunk_kernel_of<void,
+        hpx::parallel::detail::for_each_iteration<Policy, F, hpx::identity>>
+    {
+        template <typename Iteration>
+        static auto call(
+            Iteration const& iteration, std::vector<target> const& targets)
+        {
+            auto const& f = detail::unwrap_function(iteration.f_);
             if constexpr (is_halo_update_function<
                               std::decay_t<decltype(f)>>::value)
             {
