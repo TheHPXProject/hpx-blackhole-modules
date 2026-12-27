@@ -58,12 +58,13 @@ namespace {
 
     fs::path worker_exe;
 
-    // Launches a worker, which becomes the first node that is free.
+    // Launches a worker, which becomes the given node: it is the first one
+    // that is free, or the test tells it so.
     node launch(std::size_t const rank)
     {
         node n;
         n.worker = process::launch_connecting_locality(
-            fs::to_string(worker_exe), {"--hpx:threads=2"});
+            fs::to_string(worker_exe), come_and_go_worker_arguments(rank));
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
         HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
@@ -76,6 +77,23 @@ namespace {
     bool reaches(hpx::id_type const& locality, std::size_t const peer)
     {
         return hpx::async(come_and_go_reaches_action(), locality, peer).get();
+    }
+
+    // Waits until the given locality reaches the given peer: true if it does
+    // within 10 seconds. Two nodes may become members of each other only a
+    // moment after the second one has started (see late_greeting in
+    // node_memory.cpp).
+    bool joined(hpx::id_type const& locality, std::size_t const peer)
+    {
+        auto const deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!reaches(locality, peer))
+        {
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            hpx::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return true;
     }
 
     // Waits until the given locality doesn't reach the given peers anymore:
@@ -116,10 +134,10 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // 1. nodes 0 and 1 join
     running[0] = launch(0);
     running[1] = launch(1);
-    HPX_TEST(reaches(here, 1));
-    HPX_TEST(reaches(running[0].locality, 1));
-    HPX_TEST(reaches(running[1].locality, 0));
-    HPX_TEST(reaches(running[1].locality, host));
+    HPX_TEST(joined(here, 1));
+    HPX_TEST(joined(running[0].locality, 1));
+    HPX_TEST(joined(running[1].locality, 0));
+    HPX_TEST(joined(running[1].locality, host));
 
     // 2. node 1 is stopped until the host and node 0 have dropped it: its
     // heartbeat stands still for peer_timeout there, then the mailbox resets

@@ -74,9 +74,11 @@ namespace {
 
     node launch(std::size_t const rank)
     {
+        std::vector<std::string> args = come_and_go_worker_arguments(rank);
+        args.push_back(detect_setting);
         node n;
         n.worker = process::launch_connecting_locality(
-            fs::to_string(worker_exe), {"--hpx:threads=2", detect_setting});
+            fs::to_string(worker_exe), args);
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
         HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
@@ -208,19 +210,22 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // learns it. Recorded by the observer, which runs on a thread of its
     // own: 0 until then. Relaxed: only the value itself is read.
     std::atomic<std::int64_t> suspected_at{0};
-    hpx::id_type const observer = hpx::supervision::register_observer(victim,
-        [&](hpx::supervision::lifecycle_event_notification const& n) {
+    hpx::id_type const observer = hpx::supervision::register_observer(
+        victim, [&](hpx::supervision::lifecycle_event_notification const& n) {
             std::int64_t expected = 0;
             if (n.event == hpx::supervision::event::losing_locality)
             {
-                suspected_at.compare_exchange_strong(expected,
-                    abort_detection_now(), std::memory_order_relaxed);
+                suspected_at.compare_exchange_strong(
+                    expected, abort_detection_now(), std::memory_order_relaxed);
             }
             return true;
         });
 
-    HPX_TEST(reaches(here, 1));
-    HPX_TEST(reaches(running[0].locality, 1));
+    // the nodes may become members of each other only a moment after the
+    // second one has started (see late_greeting in node_memory.cpp)
+    HPX_TEST(wait_until(
+        [&] { return reaches(here, 1) && reaches(running[0].locality, 1); },
+        std::chrono::seconds(10)));
 
     // 1. calls that never return, from the host and from node 0
     hpx::future<int> pending =
@@ -246,22 +251,23 @@ int hpx_main(hpx::program_options::variables_map& vm)
     moment host_lost, node0_lost, suspicion, fence, host_call, late_call,
         node0_call;
     auto const watch = [&] {
-        std::int64_t const now = abort_detection_now();
+        // each time is taken after the look at what it is for: the calls to
+        // the nodes in here may take a while
         if (std::int64_t const at =
                 suspected_at.load(std::memory_order_relaxed))
         {
             suspicion.set(at);
         }
         if (!host_lost.at && !reaches(here, 1))
-            host_lost.set(now);
+            host_lost.set(abort_detection_now());
         if (!node0_lost.at && !reaches(running[0].locality, 1))
-            node0_lost.set(now);
+            node0_lost.set(abort_detection_now());
         if (!fence.at && fenced.is_ready())
-            fence.set(now);
+            fence.set(abort_detection_now());
         if (!host_call.at && pending.is_ready())
-            host_call.set(now, error_of(pending));
+            host_call.set(abort_detection_now(), error_of(pending));
         if (!late_call.at && late.is_ready())
-            late_call.set(now, error_of(late));
+            late_call.set(abort_detection_now(), error_of(late));
         if (!node0_call.at)
         {
             auto const r = hpx::async(

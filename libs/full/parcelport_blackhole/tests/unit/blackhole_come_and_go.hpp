@@ -162,6 +162,10 @@ inline void come_and_go_leave()
 }
 HPX_PLAIN_ACTION(come_and_go_leave, come_and_go_leave_action)
 
+// --files and --nodes as given to this program, kept for the workers that it
+// launches (see come_and_go_worker_arguments); empty if they aren't given.
+inline std::string come_and_go_files, come_and_go_nodes;
+
 // The settings of the Blackhole parcelport from the command line, if they
 // are given there: the files that take the place of the memory of the nodes
 // (--files), the number of nodes (--nodes) and the number of this peer
@@ -200,6 +204,8 @@ inline void come_and_go_configure(int argc, char* argv[],
         add("rank", rank.empty() ? nodes : rank);
         add("host", "1");
         add("peer_timeout", "2");
+        come_and_go_files = files;
+        come_and_go_nodes = nodes;
     }
 
     // only the worker's locality connects to a running application
@@ -217,4 +223,20 @@ inline void come_and_go_configure(int argc, char* argv[],
          "the worker that the test launches");
     // clang-format on
     params.desc_cmdline = desc;
+}
+
+// The arguments for a worker that becomes the given node. Without --files it
+// inherits the settings from the environment, as this program got them, and
+// becomes the first node that is free.
+inline std::vector<std::string> come_and_go_worker_arguments(
+    std::size_t const rank)
+{
+    std::vector<std::string> args = {"--hpx:threads=2"};
+    if (!come_and_go_files.empty())
+    {
+        args.push_back("--files=" + come_and_go_files);
+        args.push_back("--nodes=" + come_and_go_nodes);
+        args.push_back("--rank=" + std::to_string(rank));
+    }
+    return args;
 }

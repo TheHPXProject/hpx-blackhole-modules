@@ -198,6 +198,11 @@ namespace hpx::parcelset::policies::blackhole {
         };
         std::vector<heartbeat_seen> heartbeats;
 
+        // When control_step ran last, to tell a heartbeat that stood still
+        // from one that nobody looked at (this control thread wasn't
+        // scheduled). Set up and used like heartbeats.
+        std::chrono::steady_clock::time_point last_step;
+
         // The peers that the control thread has greeted late, so that it
         // greets each once (see control_step). Set up by connect(), then
         // used by the control thread alone.
@@ -898,6 +903,7 @@ namespace hpx::parcelset::policies::blackhole {
             heartbeats[node] =
                 heartbeat_seen{get(control_at(mine, node).heartbeat), now, now};
         }
+        last_step = now;
         members_ = &members;
         control_stop_.store(false, std::memory_order_relaxed);
         control_thread_ = std::thread(&node_memory::control_loop);
@@ -1028,6 +1034,9 @@ namespace hpx::parcelset::policies::blackhole {
         auto const now = std::chrono::steady_clock::now();
         ++heartbeat_;
 
+        auto const previous_step = last_step;
+        last_step = now;
+
         for (std::size_t node = 0; node != n; ++node)
         {
             unsigned char* const block = blocks_[node];
@@ -1065,8 +1074,11 @@ namespace hpx::parcelset::policies::blackhole {
             heartbeat_seen& seen = heartbeats[node];
             if (beat != seen.value)
             {
-                // counting up again after it stood still: from now on
-                if (now - seen.changed > liveness_window)
+                // Counting up again after it stood still: from now on. Only
+                // the time until the previous step counts: if this thread
+                // itself wasn't scheduled since, that says nothing about the
+                // peer, and mustn't delay the greeting below.
+                if (previous_step - seen.changed > liveness_window)
                     seen.counting = now;
                 seen.value = beat;
                 seen.changed = now;
