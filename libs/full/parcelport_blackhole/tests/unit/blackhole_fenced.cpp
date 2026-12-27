@@ -60,39 +60,18 @@ namespace {
 
     fs::path worker_exe;
 
-    // Launches a worker, which becomes the first node that is free.
+    // Launches a worker, which becomes the given node: it is the first one
+    // that is free, or the test tells it so.
     node launch(std::size_t const rank)
     {
         node n;
         n.worker = process::launch_connecting_locality(
-            fs::to_string(worker_exe), {"--hpx:threads=2"});
+            fs::to_string(worker_exe), come_and_go_worker_arguments(rank));
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
         HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
             static_cast<int>(rank));
         return n;
-    }
-
-    // Whether the given locality's Blackhole parcelport exchanges messages
-    // with the given peer.
-    bool reaches(hpx::id_type const& locality, std::size_t const peer)
-    {
-        return hpx::async(come_and_go_reaches_action(), locality, peer).get();
-    }
-
-    // Waits until the given locality doesn't reach the given peer anymore,
-    // returns whether that is so within the given time.
-    bool lost_within(hpx::id_type const& locality, std::size_t const peer,
-        std::chrono::seconds const within)
-    {
-        auto const deadline = std::chrono::steady_clock::now() + within;
-        while (reaches(locality, peer))
-        {
-            if (std::chrono::steady_clock::now() > deadline)
-                return false;
-            hpx::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-        return true;
     }
 
     void leave(node& n)
@@ -118,8 +97,9 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // 1. nodes 0 and 1 join
     running[0] = launch(0);
     running[1] = launch(1);
-    HPX_TEST(reaches(here, 0));
-    HPX_TEST(reaches(here, 1));
+    constexpr std::chrono::seconds soon(10);
+    HPX_TEST(wait_for_link(here, 0, true, soon));
+    HPX_TEST(wait_for_link(here, 1, true, soon));
     std::uint32_t const id0 =
         hpx::naming::get_locality_id_from_id(running[0].locality);
     std::uint32_t const id1 =
@@ -129,8 +109,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // for which a fenced node may be silent
     HPX_TEST(detail::locality_lost(id0, 1));
     hpx::this_thread::sleep_for(std::chrono::milliseconds(2500));
-    HPX_TEST(reaches(here, 0));
-    HPX_TEST(reaches(running[0].locality, host));
+    HPX_TEST(come_and_go_reaches(0));
+    HPX_TEST(wait_for_link(running[0].locality, host, true, soon));
     detail::locality_rejoined(id0, 2);
     HPX_TEST_LT(std::int64_t(0),
         come_and_go_call_peers(std::vector<hpx::id_type>{running[0].locality}));
@@ -148,7 +128,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // fence would mean that the node runs
     hpx::this_thread::sleep_for(std::chrono::milliseconds(200));
     HPX_TEST(detail::locality_lost(id1, 1));
-    HPX_TEST(lost_within(here, 1, std::chrono::seconds(15)));
+    HPX_TEST(wait_for_link(here, 1, false, std::chrono::seconds(15)));
     std::cout << "3. the host dropped node 1 after "
               << std::chrono::duration_cast<std::chrono::milliseconds>(
                      std::chrono::steady_clock::now() - stopped)
@@ -160,7 +140,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
     HPX_TEST_EQ(::kill(pid, SIGCONT), 0);
     hpx::this_thread::sleep_for(std::chrono::milliseconds(500));
     detail::locality_rejoined(id1, 2);
-    HPX_TEST(lost_within(running[1].locality, host, std::chrono::seconds(10)));
+    HPX_TEST(wait_for_link(running[1].locality, host, false, soon));
 
     int const calls = 20;
     std::int64_t const to_host = hpx::async(

@@ -288,6 +288,36 @@ if(HPX_WITH_PARCELPORT_TCP)
       )
     endif()
 
+    # How the host takes in the runs of a node, step by step: the test plays the
+    # node itself. The heartbeat timeout is switched off, so that only what the
+    # node writes makes the host drop it.
+    add_hpx_executable(
+      blackhole_rejoin_test INTERNAL_FLAGS
+      SOURCES blackhole_rejoin.cpp blackhole_come_and_go.hpp
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_rejoin
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+    )
+
+    set(rejoin_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=1 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_rejoin
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=0
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_rejoin
+      PROPERTIES ENVIRONMENT "${rejoin_environment}"
+    )
+
     # How fast HPX notices that a node has aborted, with supervision set up as
     # AccretiX does: prints when the Blackhole parcelport and supervision
     # notice, and when the calls to the node complete. Needs supervision.

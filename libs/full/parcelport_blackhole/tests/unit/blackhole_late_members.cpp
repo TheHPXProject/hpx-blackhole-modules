@@ -57,12 +57,13 @@ namespace {
 
     fs::path worker_exe;
 
-    // Launches a worker, which becomes the first node that is free.
+    // Launches a worker, which becomes the given node: it is the first one
+    // that is free, or the test tells it so.
     node launch(std::size_t const rank)
     {
         node n;
         n.worker = process::launch_connecting_locality(
-            fs::to_string(worker_exe), {"--hpx:threads=2"});
+            fs::to_string(worker_exe), come_and_go_worker_arguments(rank));
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
         HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
@@ -116,8 +117,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
 
     // 2. node 1 is stopped, node 2 joins meanwhile. Its heartbeat has to
     // stand still for longer than a peer that joins watches it
-    // (liveness_window, 50 ms), and much shorter than peer_timeout (30 s
-    // here): node 1 stays a member of the host and node 0.
+    // (liveness_window, 50 ms), and shorter than peer_timeout (30 s, 2 s with
+    // --files): node 1 stays a member of the host and node 0.
     auto const pid = static_cast<pid_t>(
         hpx::async(come_and_go_pid_action(), running[1].locality).get());
     HPX_TEST_EQ(::kill(pid, SIGSTOP), 0);
@@ -125,19 +126,24 @@ int hpx_main(hpx::program_options::variables_map& vm)
     running[2] = launch(2);
 
     // 3. node 1 goes on, and calls node 2 at once: they aren't members of
-    // each other yet, so the call goes through TCP, and the parcel handler
-    // of node 1 chooses TCP for node 2
+    // each other yet, so the calls go through TCP, and the parcel handler of
+    // node 1 chooses TCP for node 2. That is so only if the calls are made
+    // before late_greeting (200 ms) has passed, which nothing guarantees on
+    // a busy machine: it is checked only if they still aren't members after
+    // the calls, the rest of the test holds either way. Several calls, as TCP
+    // may count the last parcel only after the answer has arrived.
     HPX_TEST_EQ(::kill(pid, SIGCONT), 0);
-    bool const late = !reaches(running[1].locality, 2);
-    HPX_TEST(late);
     std::int64_t const first = hpx::async(come_and_go_sent_with_tcp_to_action(),
-        running[1].locality, running[2].locality, 1)
+        running[1].locality, running[2].locality, 5)
                                    .get();
-    std::cout << "3. node 1 called node 2 before they were members of each "
-                 "other ("
-              << first << " parcels sent with TCP)" << std::endl;
+    bool const late = !reaches(running[1].locality, 2);
+    std::cout << "3. node 1 called node 2 "
+              << (late ? "before they were members of each other" :
+                         "too late, they are members of each other already")
+              << " (" << first << " parcels sent with TCP)" << std::endl;
 #if defined(HPX_HAVE_PARCELPORT_COUNTERS)
-    HPX_TEST_LTE(std::int64_t(1), first);
+    if (late)
+        HPX_TEST_LTE(std::int64_t(1), first);
 #endif
 
     // 4. they become members of each other

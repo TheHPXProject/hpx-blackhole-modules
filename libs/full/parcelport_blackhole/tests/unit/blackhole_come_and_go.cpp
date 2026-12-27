@@ -60,22 +60,14 @@ namespace {
     };
 
     fs::path worker_exe;
-    std::string files, nodes;    // empty: from the environment
 
     // Launches a worker, which becomes the given node: it is the first one
     // that is free, or the test tells it so.
     node launch(std::size_t const rank)
     {
-        std::vector<std::string> args = {"--hpx:threads=2"};
-        if (!files.empty())
-        {
-            args.push_back("--files=" + files);
-            args.push_back("--nodes=" + nodes);
-            args.push_back("--rank=" + std::to_string(rank));
-        }
         node n;
         n.worker = process::launch_connecting_locality(
-            fs::to_string(worker_exe), args);
+            fs::to_string(worker_exe), come_and_go_worker_arguments(rank));
         n.locality = n.worker.locality(hpx::launch::sync);
         HPX_TEST(n.locality);
         HPX_TEST_EQ(hpx::async(come_and_go_node_action(), n.locality).get(),
@@ -187,11 +179,6 @@ int hpx_main(hpx::program_options::variables_map& vm)
         "blackhole_come_and_go_worker" HPX_EXECUTABLE_EXTENSION;
     if (vm.contains("launch"))
         worker_exe = vm["launch"].as<std::string>();
-    if (vm.contains("files"))
-    {
-        files = vm["files"].as<std::string>();
-        nodes = vm["nodes"].as<std::string>();
-    }
     HPX_TEST_EQ(hpx::get_config_entry("hpx.parcel.blackhole.nodes", ""), "3");
     HPX_TEST_EQ(hpx::get_config_entry("hpx.parcel.blackhole.host", ""), "1");
 
