@@ -36,9 +36,13 @@ set(async_tensix_sources
 
 # The replay of tt-metal's command lists on the card, see HPX_SetupTensix.cmake.
 # tt_metal_replay is linked privately: replay.hpp doesn't include its headers.
+# chip_memory.hpp does, so it isn't part of the module's global header, and
+# those who include it link with TT::Metalium::Replay themselves.
 set(async_tensix_replay_dependencies)
 if(HPX_TENSIX_WITH_REPLAY)
-  list(APPEND async_tensix_headers hpx/async_tensix/replay.hpp)
+  list(APPEND async_tensix_headers hpx/async_tensix/chip_memory.hpp
+       hpx/async_tensix/replay.hpp
+  )
   list(APPEND async_tensix_sources chip_memory.cpp replay.cpp)
   set(async_tensix_replay_dependencies TT::Metalium::Replay)
 endif()
@@ -47,8 +51,9 @@ include(HPX_AddModule)
 add_hpx_module(
   core async_tensix
   GLOBAL_HEADER_GEN ON
-  EXCLUDE_FROM_GLOBAL_HEADER "hpx/async_tensix/detail/core_lock.hpp"
-                             "hpx/async_tensix/detail/tensix_tile.hpp"
+  EXCLUDE_FROM_GLOBAL_HEADER
+    "hpx/async_tensix/chip_memory.hpp" "hpx/async_tensix/detail/core_lock.hpp"
+    "hpx/async_tensix/detail/tensix_tile.hpp"
   SOURCES ${async_tensix_sources}
   HEADERS ${async_tensix_headers}
   MODULE_DEPENDENCIES

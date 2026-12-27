@@ -4,9 +4,14 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-// Internal: the DeviceMemory of tt_metal_replay over the windows of an L2CPU.
-// Users replay through hpx/async_tensix/replay.hpp, which doesn't include
-// tt-metal's headers.
+/// \file
+/// The DeviceMemory of tt_metal_replay over the windows of an L2CPU (HPX built
+/// with HPX_TENSIX_WITH_REPLAY). For programs that use tt_metal_replay
+/// themselves, for instance because they read and write tensors in the card's
+/// DRAM between the replays: they need its headers, and link with
+/// TT::Metalium::Replay. That is why the header of all of the module doesn't
+/// include this one. To only replay command lists, use
+/// hpx/async_tensix/replay.hpp, which doesn't need tt-metal's headers.
 
 #pragma once
 
