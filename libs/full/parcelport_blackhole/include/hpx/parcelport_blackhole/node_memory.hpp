@@ -137,6 +137,13 @@ namespace hpx::parcelset::policies::blackhole {
         // gone peer only then (see mailbox_array::peer_stopped).
         static bool stopped(std::size_t node) noexcept;
 
+        // HPX's failure detection has fenced the locality that is the given
+        // run (token) of a peer. If the peer's heartbeat stands still as
+        // well, the control thread takes it for dead after a second instead
+        // of after peer_timeout. A peer whose heartbeat counts up stays: it
+        // writes here, and wouldn't learn that it was dropped.
+        static void fenced(std::size_t node, std::uint64_t token) noexcept;
+
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts
         // the window back as it found it. Called when the parcelport's
@@ -163,6 +170,10 @@ namespace hpx::parcelset::policies::blackhole {
         // the control thread, cleared when the peer joins again, read by
         // HPX worker threads
         static std::unique_ptr<std::atomic<bool>[]> stopped_;
+        // per peer: the run that HPX has fenced (see fenced()), 0 if none;
+        // set by HPX threads, cleared by the control thread once the
+        // heartbeat of the peer counts up
+        static std::unique_ptr<std::atomic<std::uint64_t>[]> fenced_;
         static std::uint64_t barriers_;
         // set once this run enters its final barrier, read by the control
         // thread: the peers drop it in order from then on (see control_step)

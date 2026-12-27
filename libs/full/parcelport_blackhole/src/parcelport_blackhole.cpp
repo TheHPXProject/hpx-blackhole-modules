@@ -68,6 +68,18 @@ namespace hpx::parcelset {
                     })
             {
             }
+
+            // The heartbeat of the peer decides: it is given up only if it is
+            // silent, see node_memory::fenced.
+            void locality_fenced(parcelset::locality const& loc) override
+            {
+                auto const& l = loc.get<mailbox_policy::locality_type>();
+                if (l.rank() >= 0)
+                {
+                    node_memory::fenced(
+                        static_cast<std::size_t>(l.rank()), l.generation());
+                }
+            }
         };
     }    // namespace policies::blackhole
 }    // namespace hpx::parcelset
@@ -129,7 +141,8 @@ struct hpx::traits::plugin_config_data<
             // all nodes compare their settings when they start
             "uniform_check = 1\n"
             // seconds the heartbeat of a peer that takes part may stand still
-            // before it is taken for dead, 0: never
+            // before it is taken for dead, 0: never (one second at most if
+            // HPX has fenced it, see node_memory::fenced)
             "peer_timeout = ${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}\n"
             // 1: the worker threads progress the transport from their
             // background work, 0: the io threads of the parcelport do
