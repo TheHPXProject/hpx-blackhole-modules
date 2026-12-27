@@ -5,11 +5,11 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <hpx/config.hpp>
+#include <hpx/async_tensix/chip_memory.hpp>
 #include <hpx/async_tensix/replay.hpp>
 
-#include "chip_memory.hpp"
-
-// tt_metal_replay of TheHPXProject/tt-metal, used by this module alone
+// tt_metal_replay of TheHPXProject/tt-metal, used by this file and
+// chip_memory.hpp alone
 #include <tt_metal/replay/command_list.hpp>
 #include <tt_metal/replay/command_queue.hpp>
 #include <tt_metal/replay/handover.hpp>

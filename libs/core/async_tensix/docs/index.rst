@@ -252,6 +252,12 @@ in the order they were queued in; ``queue.wait()`` waits for all of them.
 ``tensix_replay`` does this from the command line. The replay uses the 2 MB windows
 160 to 191 of the CPU.
 
+An application that uses ``tt_metal_replay`` itself, for instance to read and write
+tensors in the card's memory between the replays, reaches the chip through
+``chip_memory`` from ``hpx/async_tensix/chip_memory.hpp``, the ``DeviceMemory`` of
+``tt_metal_replay``. That header includes those of ``tt_metal_replay``, so it has to be
+included explicitly, and the application links with ``TT::Metalium::Replay``.
+
 .. warning::
 
    On a card whose CPUs run Linux, tt-metal on the host must keep off the memory of
