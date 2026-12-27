@@ -58,13 +58,11 @@ Requirements
 Using the parcelport
 ====================
 
-It is off unless the number of nodes is given. All nodes need the same number,
-and each one its rank:
+It is off unless the number of nodes is given. All nodes need the same number:
 
 .. code-block:: shell-session
 
     $ export HPX_PARCELPORT_BLACKHOLE_NODES=4
-    $ export HPX_PARCELPORT_BLACKHOLE_RANK=<0 to 3, the number of this node>
 
 With the host, the nodes keep their numbers and the host is the peer after them,
 with the rank of the number of nodes:
@@ -72,6 +70,14 @@ with the rank of the number of nodes:
 .. code-block:: shell-session
 
     $ export HPX_PARCELPORT_BLACKHOLE_NODES=4 HPX_PARCELPORT_BLACKHOLE_HOST=1
+
+Each peer finds its own number (its rank): the node's number from the driver
+``bh_nodes``, the number of nodes on the host, which is the console. Set it
+where that doesn't work, on a node without the driver, or to start a peer as
+another one:
+
+.. code-block:: shell-session
+
     $ export HPX_PARCELPORT_BLACKHOLE_RANK=<0 to 3 on the nodes, 4 on the host>
 
 These are the settings in the section ``[hpx.parcel.blackhole]``:
@@ -92,9 +98,14 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
      * Whether the host takes part (0 or 1), as the peer after the nodes. It has
        to be the same on all peers.
    * * ``rank``
-     * ``${HPX_PARCELPORT_BLACKHOLE_RANK:0}``
+     * ``${HPX_PARCELPORT_BLACKHOLE_RANK:}``
      * The number of this peer, starting at 0: the node's number on a node, the
-       number of nodes on the host.
+       number of nodes on the host. If it is empty, it follows from where the
+       locality runs, so that every locality can be started with the same
+       settings (e.g. by ``launch_connecting_locality``): the console is the
+       host if the host takes part; on a node with the driver ``bh_nodes`` it
+       is the number the driver gives; with files it is the first node no
+       other program uses. On a node without the driver it has to be set.
    * * ``device``
      * ``${HPX_PARCELPORT_BLACKHOLE_DEVICE:}``
      * On a node ``/dev/bh-nodes`` or ``/dev/mem``. If it is empty, the first
@@ -120,6 +131,14 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
    * * ``uniform_check``
      * ``1``
      * Whether the nodes compare their settings when they start.
+   * * ``peer_timeout``
+     * ``${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}``
+     * How many seconds the heartbeat of a peer that takes part may stand still
+       before the others take it for dead, as if HPX had disconnected it: its
+       parcels fail, and a new run of it may join. 0 turns it off. Each peer's
+       control thread counts its heartbeat up every millisecond, also while all
+       its worker threads are busy, so it stands still only when the peer has
+       died or is stopped (e.g. in a debugger: raise it there).
    * * ``sendimm``
      * ``1``
      * Whether to send parcels without queueing them first.
@@ -139,7 +158,9 @@ else is the same as on the card: the start, the messages and the end. The tests
 of this module do this, so they need no card.
 
 The test ``blackhole_remote_actions_host`` runs four nodes and the host this
-way.
+way. Most tests of localities that come and go (``blackhole_come_and_go`` and
+others) need HPX to be built with ``HPX_WITH_SUPERVISION`` or
+``HPX_WITH_FORCE_DISCONNECT``, ``blackhole_abort_detection`` needs the former.
 
 This doesn't test what only the card has: the windows into the memory of the
 other nodes and of the host, and the order in which writes arrive there.

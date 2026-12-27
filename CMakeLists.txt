@@ -20,10 +20,12 @@ if(NOT HPX_COMMIT)
   # A fixed commit of HPX's master that has everything these modules need:
   # HPX_WITH_EXTERNAL_MODULES (pull request 8680), hpx::atomic_thread_fence
   # (8683), the defaults of executor kinds outside HPX (8894), mailbox
-  # transports that send from private memory (8928), pages written from
-  # the pieces of a message (8945) and hpx::traits::needs_preprocessing
-  # (8923). The nightly CI runs use master instead.
-  set(HPX_COMMIT "8bcd79eb117371d7b81c56999229885f74b67276")
+  # transports that send from private memory (8928), pages written from the
+  # pieces of a message (8945), hpx::traits::needs_preprocessing (8923), peers
+  # that come and go in the mailbox parcelports (8996), and the parcel handler
+  # choosing again when a parcelport's reach changes (9013). The nightly CI runs
+  # use master instead.
+  set(HPX_COMMIT "fe7c8a5a0c38c9dda1643800056a03181f22263f")
 endif()
 
 enable_testing()
