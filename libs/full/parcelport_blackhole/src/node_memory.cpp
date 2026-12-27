@@ -194,9 +194,10 @@ namespace hpx::parcelset::policies::blackhole {
 
         // The heartbeat of each peer as last seen in this block, when it
         // last changed, and since when it counts up: a peer that takes part
-        // and whose heartbeat stands still for peer_timeout_ has died, and
-        // one that runs unnoticed is greeted late (see control_step). Set up
-        // by connect(), then used by the control thread alone.
+        // and whose heartbeat stands still for peer_timeout_ (less if HPX has
+        // fenced it) has died, and one that runs unnoticed is greeted late
+        // (see control_step). Set up by connect(), then used by the control
+        // thread alone.
         struct heartbeat_seen
         {
             std::uint64_t value = 0;
@@ -1183,14 +1184,14 @@ namespace hpx::parcelset::policies::blackhole {
             }
 
             // A peer that takes part, but whose heartbeat has stood still
-            // for peer_timeout_, has died without anybody telling (its
-            // process was killed, its node reset): its run is over, and it
-            // becomes gone, as when HPX has disconnected it. Its control
-            // thread writes the heartbeat every control_period, also while
-            // all its worker threads are busy, so only a peer that doesn't
-            // run anymore (or is stopped, e.g. in a debugger) stands still.
-            // A peer that is absent is never made gone: its heartbeat is
-            // only what an earlier run left.
+            // for peer_timeout_ (less if HPX has fenced it, see below), has
+            // died without anybody telling (its process was killed, its node
+            // reset): its run is over, and it becomes gone, as when HPX has
+            // disconnected it. Its control thread writes the heartbeat every
+            // control_period, also while all its worker threads are busy, so
+            // only a peer that doesn't run anymore (or is stopped, e.g. in a
+            // debugger) stands still. A peer that is absent is never made gone:
+            // its heartbeat is only what an earlier run left.
             heartbeat_seen& seen = heartbeats[node];
             if (beat != seen.value)
             {
@@ -1208,9 +1209,9 @@ namespace hpx::parcelset::policies::blackhole {
             }
 
             // sooner if HPX has fenced this run (see fenced())
-            std::chrono::seconds const timeout = tokens_[node] != 0 &&
-                    fenced_[node].load(std::memory_order_relaxed) ==
-                        tokens_[node] ?
+            bool const is_fenced = tokens_[node] != 0 &&
+                fenced_[node].load(std::memory_order_relaxed) == tokens_[node];
+            std::chrono::seconds const timeout = is_fenced ?
                 (std::min) (peer_timeout_, fenced_window) :
                 peer_timeout_;
             bool const silent =
@@ -1247,8 +1248,9 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 std::fprintf(stderr,
                     "blackhole: peer %zu: the heartbeat of peer %zu has "
-                    "stood still for %lld s, it is taken for dead\n",
-                    rank_, node, static_cast<long long>(timeout.count()));
+                    "stood still for %lld s%s, it is taken for dead\n",
+                    rank_, node, static_cast<long long>(timeout.count()),
+                    is_fenced ? " and HPX has fenced it" : "");
                 continue;
             }
 
