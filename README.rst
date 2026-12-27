@@ -69,5 +69,9 @@ fetches HPX and builds it with the modules:
           -DHPX_WITH_TESTS=ON -DHPX_WITH_EXAMPLES=ON ...
     $ cmake --build build --target check
 
+Add ``-DHPX_WITH_SUPERVISION=ON`` for the tests of nodes that die or start
+again, most of them are built only with it (or with
+``HPX_WITH_FORCE_DISCONNECT``).
+
 Set ``HPX_COMMIT`` to use another version of HPX, or
 ``FETCHCONTENT_SOURCE_DIR_HPX`` to use an existing directory.

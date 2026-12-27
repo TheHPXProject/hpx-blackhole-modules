@@ -154,7 +154,9 @@ else is the same as on the card: the start, the messages and the end. The tests
 of this module do this, so they need no card.
 
 The test ``blackhole_remote_actions_host`` runs four nodes and the host this
-way.
+way. Most tests of localities that come and go (``blackhole_come_and_go`` and
+others) need HPX to be built with ``HPX_WITH_SUPERVISION`` or
+``HPX_WITH_FORCE_DISCONNECT``, ``blackhole_abort_detection`` needs the former.
 
 This doesn't test what only the card has: the windows into the memory of the
 other nodes and of the host, and the order in which writes arrive there.
