@@ -370,6 +370,42 @@ if(HPX_WITH_PARCELPORT_TCP)
       )
     endforeach()
 
+    # The host is killed: its block is kept until the node has stopped writing
+    # there, or was silent for peer_timeout. The test starts the host itself.
+    add_hpx_executable(
+      blackhole_host_dies_test INTERNAL_FLAGS
+      SOURCES blackhole_host_dies.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_host_dies
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(host_dies_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=1 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_host_dies
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=8
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_host_dies
+      PROPERTIES ENVIRONMENT "${host_dies_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_host_dies
+      blackhole_come_and_go_worker
+    )
+
     # How fast HPX notices that a node has aborted, with supervision set up as
     # AccretiX does: prints when the Blackhole parcelport and supervision
     # notice, and when the calls to the node complete. Needs supervision.
