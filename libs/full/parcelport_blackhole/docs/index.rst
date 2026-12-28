@@ -134,13 +134,15 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
    * * ``peer_timeout``
      * ``${HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT:30}``
      * How many seconds the heartbeat of a peer that takes part may stand still
-       before the others take it for dead, as if HPX had disconnected it: its
-       parcels fail, and a new run of it may join. 0 turns it off. Each peer's
-       control thread counts its heartbeat up every millisecond, also while all
-       its worker threads are busy, so it stands still only when the peer has
-       died or is stopped (e.g. in a debugger: raise it there). A peer that
-       HPX's failure detection has fenced is taken for dead after one second
-       of silence already, unless this is 0.
+       before the others take it for dead: the messages that are being sent to
+       it fail, the parcels still queued for it go through another parcelport
+       (e.g. TCP) if there is one, and fail there if the peer has died, and a
+       new run of it may join. 0 turns it off. Each peer's control thread
+       counts its heartbeat up every millisecond, also while all its worker
+       threads are busy, so it stands still only when the peer has died or is
+       stopped (e.g. in a debugger: raise it there). A peer that HPX's failure
+       detection has fenced is taken for dead after one second of silence
+       already, unless this is 0.
    * * ``sendimm``
      * ``1``
      * Whether to send parcels without queueing them first.

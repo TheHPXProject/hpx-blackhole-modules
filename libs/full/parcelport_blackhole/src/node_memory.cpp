@@ -1278,10 +1278,11 @@ namespace hpx::parcelset::policies::blackhole {
             // this run's token, see below), and it writes nothing into this
             // block anymore but its heartbeat (see dropped). So the link
             // between the two is down for good: the peer becomes gone here
-            // as well, and stopped, so that the mailbox fails the parcels to
+            // as well, and stopped, so that the mailbox fails the messages to
             // it and resets the pair here, and the parcel handler sends the
-            // next ones through another parcelport, if one reaches it (see
-            // parcelhandler::reachability_changed in HPX). Without this, the
+            // parcels still queued and the next ones through another
+            // parcelport, if one reaches it (see resend_parcels and
+            // reachability_changed of HPX's parcelhandler). Without this, the
             // sends to it would stall, as it doesn't give credits back
             // anymore. The localities themselves are still there: only this
             // parcelport doesn't connect them anymore.
