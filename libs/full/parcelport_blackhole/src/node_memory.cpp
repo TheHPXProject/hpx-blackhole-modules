@@ -203,6 +203,8 @@ namespace hpx::parcelset::policies::blackhole {
             std::uint64_t value = 0;
             std::chrono::steady_clock::time_point changed;
             std::chrono::steady_clock::time_point counting;
+            // whether the previous step found this run fenced by HPX
+            bool fenced = false;
         };
         std::vector<heartbeat_seen> heartbeats;
 
@@ -1163,6 +1165,12 @@ namespace hpx::parcelset::policies::blackhole {
                 reserved[node] = true;
             }
 
+            // Whether HPX has fenced this run (see fenced()). Read before the
+            // heartbeat (acquire): if the next step reads another heartbeat,
+            // that one has arrived after this fence.
+            bool is_fenced = tokens_[node] != 0 &&
+                fenced_[node].load(std::memory_order_acquire) == tokens_[node];
+
             std::uint64_t const beat = get(control_at(mine, node).heartbeat);
 
             // A host has ended if its heartbeat reads 0 (see disconnect), or
@@ -1204,13 +1212,19 @@ namespace hpx::parcelset::policies::blackhole {
                 seen.value = beat;
                 seen.changed = now;
 
-                // it runs, whatever HPX has found
-                fenced_[node].store(0, std::memory_order_relaxed);
+                // It runs, whatever HPX has found: the fence is forgotten.
+                // Not one that the previous step hasn't seen yet: the peer
+                // may have written this heartbeat before that fence, and be
+                // silent since.
+                if (seen.fenced)
+                {
+                    fenced_[node].store(0, std::memory_order_relaxed);
+                    is_fenced = false;
+                }
             }
+            seen.fenced = is_fenced;
 
-            // sooner if HPX has fenced this run (see fenced())
-            bool const is_fenced = tokens_[node] != 0 &&
-                fenced_[node].load(std::memory_order_relaxed) == tokens_[node];
+            // sooner if HPX has fenced this run
             std::chrono::seconds const timeout = is_fenced ?
                 (std::min) (peer_timeout_, fenced_window) :
                 peer_timeout_;
@@ -1505,8 +1519,9 @@ namespace hpx::parcelset::policies::blackhole {
         return finished(node) || stopped_[node].load(std::memory_order_relaxed);
     }
 
-    // Relaxed is enough: only a hint, which publishes nothing. Not before
-    // connect() has set up the peers.
+    // Relaxed is enough: only a hint, which publishes nothing (the control
+    // thread's acquire only orders its own reads). Not before connect() has
+    // set up the peers.
     void node_memory::fenced(
         std::size_t const node, std::uint64_t const token) noexcept
     {

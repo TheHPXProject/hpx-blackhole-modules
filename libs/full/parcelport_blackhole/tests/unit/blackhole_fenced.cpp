@@ -106,7 +106,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
         hpx::naming::get_locality_id_from_id(running[1].locality);
 
     // 2. node 0 runs: the fence doesn't cut the link, even after the second
-    // for which a fenced node may be silent
+    // for which a fenced node may be silent (that a fence gets to the
+    // parcelport at all shows in step 3)
     HPX_TEST(detail::locality_lost(id0, 1));
     hpx::this_thread::sleep_for(std::chrono::milliseconds(2500));
     HPX_TEST(come_and_go_reaches(0));
@@ -124,8 +125,8 @@ int hpx_main(hpx::program_options::variables_map& vm)
         hpx::async(come_and_go_pid_action(), running[1].locality).get());
     HPX_TEST_EQ(::kill(pid, SIGSTOP), 0);
     auto const stopped = std::chrono::steady_clock::now();
-    // the host has read the last heartbeat then: one that arrives after the
-    // fence would mean that the node runs
+    // it has really stopped then: a heartbeat that it writes after the fence
+    // would mean that it runs
     hpx::this_thread::sleep_for(std::chrono::milliseconds(200));
     HPX_TEST(detail::locality_lost(id1, 1));
     HPX_TEST(wait_for_link(here, 1, false, std::chrono::seconds(15)));

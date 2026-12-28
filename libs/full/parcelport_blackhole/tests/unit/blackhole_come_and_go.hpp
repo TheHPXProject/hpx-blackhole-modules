@@ -140,8 +140,12 @@ inline bool wait_for_link(hpx::id_type const& locality, std::size_t const peer,
     {
         hpx::future<bool> answer =
             hpx::async(come_and_go_reaches_action(), locality, peer);
-        if (answer.wait_until(deadline) != hpx::future_status::ready)
+        // a future that is ready says so after the deadline as well
+        if (answer.wait_until(deadline) != hpx::future_status::ready ||
+            std::chrono::steady_clock::now() > deadline)
+        {
             return false;
+        }
         if (answer.get() == reached)
             return true;
         hpx::this_thread::sleep_for(std::chrono::milliseconds(50));
