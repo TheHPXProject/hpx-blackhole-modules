@@ -25,6 +25,7 @@
 #include <hpx/modules/testing.hpp>
 #include <hpx/parcelport_blackhole/node_memory.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -178,6 +179,26 @@ inline std::int64_t come_and_go_pid()
     return static_cast<std::int64_t>(::getpid());
 }
 HPX_PLAIN_ACTION(come_and_go_pid, come_and_go_pid_action)
+
+// Counts how often the parcel with number i has arrived here
+// (blackhole_resend_queued). The counts publish no other data.
+inline std::array<std::atomic<int>, 64> come_and_go_num_marks{};
+
+inline void come_and_go_mark(
+    std::size_t const i, std::vector<std::uint32_t> const&)
+{
+    come_and_go_num_marks.at(i).fetch_add(1, std::memory_order_relaxed);
+}
+HPX_PLAIN_ACTION(come_and_go_mark, come_and_go_mark_action)
+
+inline std::vector<int> come_and_go_marks()
+{
+    std::vector<int> marks;
+    for (std::atomic<int> const& n : come_and_go_num_marks)
+        marks.push_back(n.load(std::memory_order_relaxed));
+    return marks;
+}
+HPX_PLAIN_ACTION(come_and_go_marks, come_and_go_marks_action)
 
 // Asks a worker to leave (hpx::disconnect), see the worker. A flag that
 // publishes no other data: relaxed accesses suffice.

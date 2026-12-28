@@ -318,6 +318,58 @@ if(HPX_WITH_PARCELPORT_TCP)
       blackhole_come_and_go_worker
     )
 
+    # Parcels that are queued for a node when the host drops it though it lives
+    # (it is stopped, SIGSTOP) arrive through TCP: with the parcels sent right
+    # away if possible, and with all of them queued first.
+    add_hpx_executable(
+      blackhole_resend_queued_test INTERNAL_FLAGS
+      SOURCES blackhole_resend_queued.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_resend_queued
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_resend_queued_sendimm_0
+      EXECUTABLE blackhole_resend_queued
+      PSEUDO_DEPS_NAME blackhole_resend_queued
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+           --hpx:ini=hpx.parcel.blackhole.sendimm!=0
+    )
+
+    foreach(test blackhole_resend_queued blackhole_resend_queued_sendimm_0)
+      set(resend_queued_environment
+          HPX_PARCELPORT_BLACKHOLE_NODES=1 HPX_PARCELPORT_BLACKHOLE_HOST=1
+          HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_${test}
+          HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=5
+      )
+
+      set_tests_properties(
+        tests.unit.modules.parcelport_blackhole.${test}
+        PROPERTIES ENVIRONMENT "${resend_queued_environment}"
+      )
+
+      add_hpx_pseudo_dependencies(
+        tests.unit.modules.parcelport_blackhole.${test}
+        blackhole_come_and_go_worker
+      )
+    endforeach()
+
     # How fast HPX notices that a node has aborted, with supervision set up as
     # AccretiX does: prints when the Blackhole parcelport and supervision
     # notice, and when the calls to the node complete. Needs supervision.

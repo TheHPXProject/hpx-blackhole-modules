@@ -23,9 +23,11 @@ if(NOT HPX_COMMIT)
   # transports that send from private memory (8928), pages written from the
   # pieces of a message (8945), hpx::traits::needs_preprocessing (8923), peers
   # that come and go in the mailbox parcelports (8996), the parcel handler
-  # choosing again when a parcelport's reach changes (9013), and
-  # parcelport::locality_fenced (9018). The nightly CI runs use master instead.
-  set(HPX_COMMIT "1b122107a084e95f6280e34ee3265ad86af2bc90")
+  # choosing again when a parcelport's reach changes (9013),
+  # parcelport::locality_fenced (9018), and queued parcels sent through another
+  # parcelport when a link is lost (9060). The nightly CI runs use master
+  # instead.
+  set(HPX_COMMIT "65df73554523cbf24fc25d09054beb23b8511cfd")
 endif()
 
 enable_testing()
