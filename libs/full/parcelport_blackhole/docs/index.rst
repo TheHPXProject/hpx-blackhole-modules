@@ -179,7 +179,8 @@ which then can't end.
 
 What this process can't protect from:
 
-* It is killed itself. It ignores all signals but ``SIGKILL``. ``pkill -9 -f``
+* It is killed itself. It ignores all signals but ``SIGKILL`` (and ``SIGSTOP``,
+  which only delays it until it is continued). ``pkill -9 -f``
   with the name of the application finds it too, as it has the same command
   line, and batch systems and containers may kill all processes of a job at
   once. If the host is the first process of a container, the kernel always kills

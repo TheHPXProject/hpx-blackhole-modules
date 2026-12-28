@@ -110,7 +110,9 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
                     ::syscall(SYS_close_range, first, last, 0) == 0)
                     return;
 #endif
-                // a kernel before 5.9
+                // A kernel before 5.9. Files above the limit (the host may have
+                // lowered it) or above 65536 stay open: whoever waits for the
+                // other end of one waits for the keeper as well.
                 long const open_max = ::sysconf(_SC_OPEN_MAX);
                 unsigned const end = open_max > 0 && open_max < 65536 ?
                     static_cast<unsigned>(open_max) :
@@ -124,7 +126,8 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
 
         // Returns once the host has ended: the other end of the socket is
         // closed then, by the kernel if need be, and only after the last
-        // thread of the host is gone.
+        // thread of the host is gone. If the host has forked a child that
+        // didn't start another program, that one has to end as well.
         void wait_for_end_of_host(int const host,
             std::vector<watched_node> const& nodes,
             seen_heartbeats& seen) noexcept
@@ -253,7 +256,8 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
         }
 
         // The host's end stays open until its process ends, whatever the
-        // reason, and isn't passed on to the programs it starts.
+        // reason, and isn't passed on to the programs it starts (only to a
+        // child that it forks without starting one).
         int sockets[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets) != 0)
             fail("socketpair");

@@ -416,9 +416,15 @@ int hpx_main(hpx::program_options::variables_map& vm)
 
     // under another name first: the other process may read it at any time
     std::string const pid_file = std::getenv(pid_file_variable);
-    std::ofstream(pid_file + ".new")
-        << hpx::async(come_and_go_pid_action(), node).get() << std::endl;
-    std::rename((pid_file + ".new").c_str(), pid_file.c_str());
+    std::ofstream out(pid_file + ".new");
+    out << hpx::async(come_and_go_pid_action(), node).get() << std::endl;
+    if (!out || std::rename((pid_file + ".new").c_str(), pid_file.c_str()) != 0)
+    {
+        // the other process can't end a node that it doesn't know
+        std::cerr << "can't write " << pid_file << std::endl;
+        worker.terminate(hpx::launch::sync);
+        std::_Exit(1);
+    }
 
     // several pages each way, all the time
     bool const messages = std::getenv(messages_variable) == std::string("1");

@@ -1027,7 +1027,14 @@ namespace hpx::parcelset::policies::blackhole {
             if (blocks_[node] == nullptr ||
                 ((address ^ host_address[node]) & ~run_bits) != 0)
             {
-                blocks_[node] = map_host_block_(address & ~run_bits, node);
+                // If it can't be mapped, this throws, and the next attempt
+                // maps it in any case: the window may have been changed.
+                host_address[node] = 0;
+                unsigned char* const mapped =
+                    map_host_block_(address & ~run_bits, node);
+                if (blocks_[node] != nullptr)
+                    ::munmap(blocks_[node], host_size);
+                blocks_[node] = mapped;
             }
             host_address[node] = address;
         }
