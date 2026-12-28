@@ -42,6 +42,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -102,6 +103,18 @@ namespace {
         }
         return true;
     }
+
+    // How often each parcel has arrived at the node: empty if it doesn't
+    // answer in time.
+    std::vector<int> get_marks(
+        hpx::id_type const& node, std::chrono::seconds const within)
+    {
+        hpx::future<std::vector<int>> marks =
+            hpx::async(come_and_go_marks_action(), node);
+        if (marks.wait_for(within) != hpx::future_status::ready)
+            return {};
+        return marks.get();
+    }
 }    // namespace
 
 int hpx_main(hpx::program_options::variables_map& vm)
@@ -137,12 +150,19 @@ int hpx_main(hpx::program_options::variables_map& vm)
     constexpr std::size_t large = 1000000;    // more than all pages
     constexpr std::size_t num_small = 20;
     std::vector<std::shared_ptr<outcome>> parcels;
-    do
+    bool taken = true;
+    while (taken && parcels.size() != 10)
     {
         parcels.push_back(send_mark(node, parcels.size(), large));
-        // long enough for the parcelport to take it, if it does
         hpx::this_thread::sleep_for(std::chrono::milliseconds(100));
-    } while (num_queued() == 0 && parcels.size() != 10);
+
+        // Each parcel may be in the queue for a moment. The first one is always
+        // taken, a later one that is still there after a second is stuck.
+        // Usually, all of this takes less than two seconds. If it takes longer
+        // than peer_timeout, the check of come_and_go_reaches below fails.
+        taken = wait_until([] { return num_queued() == 0; },
+            std::chrono::seconds(parcels.size() == 1 ? 3 : 1));
+    }
 
     // the last one is queued, those before are being written
     std::size_t const first_queued = parcels.size() - 1;
@@ -163,13 +183,16 @@ int hpx_main(hpx::program_options::variables_map& vm)
     hpx::this_thread::sleep_for(std::chrono::milliseconds(500));
     bool const learned = wait_for_link(node, host, false, soon);
     HPX_TEST(learned);
-    if (!learned)
-    {
-        // its replies may never arrive: end it instead of waiting for them, it
-        // would keep its file locked for the next run of this test
+
+    // If the node doesn't answer, the test has failed: end the node, it would
+    // keep its file locked for the next run, and this process. hpx::finalize
+    // doesn't return without the node.
+    auto const give_up = [&worker] {
         worker.terminate(hpx::launch::sync);
-        return hpx::finalize();
-    }
+        std::_Exit(hpx::util::report_errors());
+    };
+    if (!learned)
+        give_up();
 
     // each parcel has been sent or has failed
     HPX_TEST(wait_until(
@@ -191,8 +214,9 @@ int hpx_main(hpx::program_options::variables_map& vm)
     // Wait a little longer then: none may run twice.
     HPX_TEST(wait_until(
         [&] {
-            std::vector<int> const marks =
-                hpx::async(come_and_go_marks_action(), node).get();
+            std::vector<int> const marks = get_marks(node, soon);
+            if (marks.empty())
+                return false;
             for (std::size_t i = first_queued; i != parcels.size(); ++i)
             {
                 if (marks[i] == 0)
@@ -203,8 +227,11 @@ int hpx_main(hpx::program_options::variables_map& vm)
         soon));
     hpx::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-    std::vector<int> const marks =
-        hpx::async(come_and_go_marks_action(), node).get();
+    std::vector<int> const marks = get_marks(node, soon);
+    HPX_TEST(!marks.empty());
+    if (marks.empty())
+        give_up();
+
     for (std::size_t i = 0; i != parcels.size(); ++i)
     {
         int const arrives = i < first_queued ? 0 : 1;
