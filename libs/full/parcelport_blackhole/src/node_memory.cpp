@@ -7,13 +7,17 @@
 #include <hpx/config.hpp>
 
 #if defined(HPX_HAVE_NETWORKING) && defined(HPX_HAVE_PARCELPORT_BLACKHOLE)
+#include <hpx/assert.hpp>
 #include <hpx/modules/errors.hpp>
+#include <hpx/modules/functional.hpp>
 #include <hpx/modules/runtime_configuration.hpp>
 #include <hpx/modules/type_support.hpp>
 #include <hpx/modules/util.hpp>
 #include <hpx/parcelport_blackhole/node_memory.hpp>
 
+#include "block_words.hpp"
 #include "host_card.hpp"
+#include "host_keeper.hpp"
 
 #include <asio/ip/host_name.hpp>
 
@@ -28,6 +32,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <random>
 #include <sstream>
 #include <string>
@@ -154,7 +159,11 @@ namespace hpx::parcelset::policies::blackhole {
             std::uint64_t address;
             // Counts up while the peer runs, written by its control thread:
             // a joining peer tells the peers that run from those that only
-            // left their marks in an earlier run (see connect).
+            // left their marks in an earlier run (see connect). 0 is the last
+            // that a run writes here: it has ended, or it is a node that has
+            // dropped this host. In the name of a host that has died its
+            // keeper writes the 0, and host_block_given_back once the host's
+            // block is gone (see host_keeper.hpp).
             std::uint64_t heartbeat;
             // The token of the run of this peer that the writer has dropped:
             // it has left (or died), the writer has read all it sent, and
@@ -224,13 +233,34 @@ namespace hpx::parcelset::policies::blackhole {
         // by connect(), then used by the control thread alone.
         std::vector<bool> greeted;
 
-        // On a node: the hosts whose run has ended. A host's block is memory
-        // that the card's driver frees when the host's process ends, so
-        // nothing is written into it anymore, also if a new host starts: that
-        // one has another block, which a node that runs doesn't map. Set up
-        // by connect(), then used by the control thread, and by disconnect()
-        // after that thread has ended.
+        // On a node: the hosts whose run has ended, and since when. A host's
+        // block is memory that the card's driver frees some time after the
+        // host's process has ended. Until then, the mailbox finishes what it
+        // is doing there, and the heartbeat goes on; then the last heartbeat
+        // follows (see host_waits), and nothing else. Nothing is written if a
+        // new host starts either (see new_host_runs). Set up by connect(),
+        // then used by the control thread, and by disconnect() after that
+        // thread has ended.
         std::vector<bool> host_ended;
+        std::vector<std::chrono::steady_clock::time_point> host_ended_at;
+
+        // On a node: the address, as the host has written it, of the host's
+        // block that this node has mapped. Another one in the control area is
+        // that of a new host (see run_bits). Set by connect(), then used like
+        // host_ended.
+        std::vector<std::uint64_t> host_address;
+
+        // On a node: the hosts whose block holds a heartbeat of this run. The
+        // block of a host that has ended is kept for this node until it has
+        // written a last heartbeat of 0 there, after everything else (see
+        // host_keeper.hpp). False again once it has, or once the block was
+        // given back without it. Used like host_ended.
+        std::vector<bool> host_waits;
+
+        // Held by barrier(), which runs on another thread, while it writes
+        // into the block of a host that it has seen to be reachable, and by
+        // the control thread for the last heartbeat: that comes last.
+        std::mutex last_heartbeat_mtx;
 
         // The token of each peer that this one has told it has dropped it,
         // so that it is told once. Set up by connect(), then used by the
@@ -239,7 +269,41 @@ namespace hpx::parcelset::policies::blackhole {
 
         // In place of an address on the network of the chip, when the blocks
         // are files: tells the nodes that the host has started.
-        constexpr std::uint64_t file_address = 0x66696c652d686f73;
+        constexpr std::uint64_t file_address = 0x66696c652d686000;
+
+        // The block starts at a page, so the lowest bits of its address are
+        // free: they hold a random number of the host's run, which isn't 0. The
+        // card's driver usually gives a new host the same address as the one
+        // before it, and a node that was stopped meanwhile (e.g. in a debugger)
+        // has to notice that this isn't its host anymore.
+        constexpr std::uint64_t run_bits = 0xfff;
+        static_assert((file_address & run_bits) == 0);
+
+        std::uint64_t with_run_number(std::uint64_t const address)
+        {
+            HPX_ASSERT((address & run_bits) == 0);
+            return address | (std::random_device{}() % run_bits + 1);
+        }
+
+        // see node_memory::set_idle_check; the control thread calls it while
+        // it holds the lock, so it isn't in use anymore once it was replaced
+        std::mutex idle_check_mtx;
+        hpx::function<bool(std::size_t)> idle_check;
+
+        // How long a node goes on reading what a host has sent that has ended
+        // in order. It writes into the host's block for that (credits), so it
+        // doesn't write its last heartbeat before.
+        constexpr auto host_drain_time = std::chrono::seconds(1);
+
+        // How long a node has to be silent before the host's keeper takes it
+        // for dead: peer_timeout, but the keeper has to end if that is 0
+        // (never), and a node may not be scheduled for a while.
+        constexpr std::chrono::seconds keeper_timeout(
+            std::chrono::seconds const peer_timeout) noexcept
+        {
+            using namespace std::chrono_literals;
+            return peer_timeout == 0s ? 30s : (std::max) (peer_timeout, 2s);
+        }
 
         // The settings that all peers have to agree on: whether parcels carry
         // checksums, and the number of host peers. A peer that hasn't written
@@ -247,7 +311,7 @@ namespace hpx::parcelset::policies::blackhole {
         // The tag changes with every change of what the peers write into the
         // control area, or of the locality's format: a program from before it
         // is refused as one with other settings is.
-        constexpr std::uint64_t settings_tag = 0x5e7800000000;
+        constexpr std::uint64_t settings_tag = 0x5e7900000000;
         constexpr std::uint64_t settings_value(
             bool checksum, std::size_t hosts) noexcept
         {
@@ -275,18 +339,6 @@ namespace hpx::parcelset::policies::blackhole {
         {
             void* const controls = block;
             return static_cast<control*>(controls)[node + 1];
-        }
-
-        std::uint64_t get(std::uint64_t& value) noexcept
-        {
-            return hpx::atomic_ref<std::uint64_t>(value).load(
-                std::memory_order_acquire);
-        }
-        void put(std::uint64_t& to, std::uint64_t value) noexcept
-        {
-            hpx::atomic_thread_fence(std::memory_order_seq_cst);
-            hpx::atomic_ref<std::uint64_t>(to).store(
-                value, std::memory_order_relaxed);
         }
 
         // Sets one of the counters of the mailboxes in a block to zero:
@@ -559,7 +611,7 @@ namespace hpx::parcelset::policies::blackhole {
             {
                 HPX_THROW_EXCEPTION(hpx::error::network_error,
                     "blackhole::node_memory",
-                    "the host gave the address {:#x} for its block, which "
+                    "the host gave the address {:#lx} for its block, which "
                     "isn't one of the host's memory behind the PCIe tile",
                     address);
             }
@@ -759,17 +811,60 @@ namespace hpx::parcelset::policies::blackhole {
 
         // Closed again if the memory can't be mapped: that releases the lock
         // and, on the host, makes the card's driver free the windows and the
-        // memory it gave for this device. Kept open for the run otherwise.
+        // memory it gave for this device (if the keeper can't be started,
+        // they stay mapped until this process ends). Kept open for the run
+        // otherwise.
         scoped_fd own_guard(own);
 
         // One program at a time. The lock is released when the process ends,
-        // but sometimes only shortly after that: wait for up to 5 seconds.
-        for (int tries = 0; ::flock(own, LOCK_EX | LOCK_NB) != 0; ++tries)
+        // but sometimes only shortly after that: wait for up to 5 seconds. On
+        // the host, the keeper of an earlier host may still hold it, until no
+        // node writes into the block of that one anymore.
+        auto const lock_start = std::chrono::steady_clock::now();
+        auto const lock_timeout = std::chrono::seconds(5) +
+            (this_is_host ? keeper_timeout(peer_timeout_) :
+                            std::chrono::seconds(0));
+        for (bool told = false; ::flock(own, LOCK_EX | LOCK_NB) != 0;)
         {
-            if (tries == 500)
-                fail("another program uses the memory of this node");
+            auto const waited = std::chrono::steady_clock::now() - lock_start;
+            if (waited > lock_timeout)
+            {
+                fail(this_is_host ?
+                        "another program uses the memory of the host's block, "
+                        "or nodes that still run may write into it" :
+                        "another program uses the memory of this node");
+            }
+            if (this_is_host && !told && waited > std::chrono::seconds(1))
+            {
+                told = true;
+                std::fprintf(stderr,
+                    "blackhole: waiting for up to %lld s: another host runs, "
+                    "or has ended and nodes may still write into its memory\n",
+                    static_cast<long long>(lock_timeout.count()));
+            }
             ::usleep(10000);
         }
+
+        // On the host: keeps its block after this process has ended, until no
+        // node writes there anymore. No node knows where the block is yet.
+        auto const start_keeper =
+            [nodes, this_is_host](std::vector<unsigned char*> const& blocks) {
+                if (!this_is_host)
+                    return;
+                std::vector<host_keeper::watched_node> watched;
+                for (std::size_t node = 0; node != nodes; ++node)
+                {
+                    control& theirs = control_at(blocks[node], rank_);
+                    // What an earlier run has left, if the blocks are files:
+                    // the keeper takes the first change for a node that runs,
+                    // which may happen to count the same.
+                    put(control_at(blocks[rank_], node).heartbeat, 0);
+                    watched.push_back({&ready_at(blocks[node]), ready + node,
+                        &theirs.address, &theirs.heartbeat,
+                        &control_at(blocks[rank_], node).heartbeat});
+                }
+                host_keeper::start(watched, keeper_timeout(peer_timeout_));
+            };
 
         // blocks_ is set last in each case: once it isn't empty the
         // parcelport counts as enabled (see enabled()), so nothing that can
@@ -777,9 +872,10 @@ namespace hpx::parcelset::policies::blackhole {
         if (!on_card)
         {
             auto blocks = map_files(device, own, peers, rank_);
+            start_keeper(blocks);
             if (this_is_host)
             {
-                host_noc_address_ = file_address;
+                host_noc_address_ = with_run_number(file_address);
             }
             else
             {
@@ -789,8 +885,8 @@ namespace hpx::parcelset::policies::blackhole {
                     {
                         HPX_THROW_EXCEPTION(hpx::error::network_error,
                             "blackhole::node_memory",
-                            "the host gave the address {:#x} for its block, "
-                            "files need {:#x}",
+                            "the host gave the address {:#lx} for its block, "
+                            "files need {:#lx}",
                             address, file_address);
                     }
                     scoped_fd const fd(open_block(device, false, host));
@@ -808,7 +904,8 @@ namespace hpx::parcelset::policies::blackhole {
             auto mapped = map_from_host(own, nodes,
                 hpx::util::get_entry_as<int>(
                     cfg, "hpx.parcel.blackhole.host_ordering", 0));
-            host_noc_address_ = mapped.noc_address;
+            start_keeper(mapped.blocks);
+            host_noc_address_ = with_run_number(mapped.noc_address);
             blocks_ = HPX_MOVE(mapped.blocks);
         }
         else
@@ -906,9 +1003,13 @@ namespace hpx::parcelset::policies::blackhole {
         auto const timed_out = [&] {
             return std::chrono::steady_clock::now() - start > connect_timeout;
         };
+        // The mapping is kept if HPX starts again in this process, but the
+        // host may be another one by then: so this waits each time, and maps
+        // the block again if it is somewhere else.
+        host_address.resize(n, 0);
         for (std::size_t node = 0; node != n; ++node)
         {
-            if (blocks_[node] != nullptr)
+            if (!is_host(node) || is_host(rank_))
                 continue;
             std::uint64_t address;
             while ((address = get(control_at(mine, node).address)) == 0)
@@ -923,7 +1024,12 @@ namespace hpx::parcelset::policies::blackhole {
                 }
                 ::usleep(100);
             }
-            blocks_[node] = map_host_block_(address, node);
+            if (blocks_[node] == nullptr ||
+                ((address ^ host_address[node]) & ~run_bits) != 0)
+            {
+                blocks_[node] = map_host_block_(address & ~run_bits, node);
+            }
+            host_address[node] = address;
         }
 
         // from here on the control thread reads and writes these
@@ -940,6 +1046,8 @@ namespace hpx::parcelset::policies::blackhole {
         dropped_sent.assign(n, 0);
         greeted.assign(n, false);
         host_ended.assign(n, false);
+        host_ended_at.assign(n, {});
+        host_waits.assign(n, false);
         greet_first = std::make_unique<std::atomic<bool>[]>(n);
         heartbeats.assign(n, heartbeat_seen{});
         auto const now = std::chrono::steady_clock::now();
@@ -1007,12 +1115,9 @@ namespace hpx::parcelset::policies::blackhole {
                     beat_seen = beat;
                     beat_changed = now;
                 }
-                if (beat == 0 ||
+                bool const over = beat == 0 || beat == host_block_given_back ||
                     (peer_timeout_.count() != 0 &&
-                        now - beat_changed > peer_timeout_))
-                {
-                    break;
-                }
+                        now - beat_changed > peer_timeout_);
                 // read before the settings, which a peer that refuses this
                 // one because of them has written first
                 bool const refused =
@@ -1032,10 +1137,12 @@ namespace hpx::parcelset::policies::blackhole {
                             describe_settings(theirs));
                     }
                 }
-                // It leaves, and takes in nobody anymore, or it doesn't take
-                // part with other settings, which this one doesn't check
-                // (see control_step).
-                if (refused)
+                // Its run is over, or it leaves and takes in nobody anymore,
+                // or it doesn't take part with other settings, which this one
+                // doesn't check (see control_step). Only after the settings
+                // were compared: a node that refuses a host because of them
+                // writes its last heartbeat right afterwards.
+                if (over || refused)
                     break;
                 if (timed_out())
                 {
@@ -1115,16 +1222,63 @@ namespace hpx::parcelset::policies::blackhole {
         clear_counter(mine, layout_.consumed_offset(), rank_ * n + node);
     }
 
-    // Whether nothing but the word that it was dropped may be written into
-    // the block of the given peer anymore: on a node, a host that has ended
-    // (see host_ended), or that was taken for dead after it was admitted. It
-    // is never admitted again then.
+    // Whether nothing new may be written into the block of the given peer
+    // anymore: on a node, a host that has ended (see host_ended for what is
+    // still written then), or that was taken for dead after it was admitted
+    // (only the word that it was dropped). It is never admitted again then.
     bool node_memory::host_is_over(std::size_t const node) noexcept
     {
         return is_host(node) && !is_host(rank_) &&
             (host_ended[node] ||
                 (tokens_[node] != 0 &&
                     stopped_[node].load(std::memory_order_relaxed)));
+    }
+
+    // On a node: whether a new host has started since the given one was
+    // greeted, given the heartbeat read. That one counts from the start again,
+    // and has written another address (see run_bits). It may have the same
+    // block, but this node isn't admitted there, and mustn't write into it.
+    bool node_memory::new_host_runs(
+        std::size_t const node, std::uint64_t const beat) noexcept
+    {
+        std::uint64_t const address =
+            get(control_at(blocks_[rank_], node).address);
+        return (beat != 0 && beat < heartbeats[node].value) ||
+            (address != 0 && address != host_address[node]);
+    }
+
+    void node_memory::set_idle_check(hpx::function<bool(std::size_t)> idle)
+    {
+        std::lock_guard<std::mutex> l(idle_check_mtx);
+        idle_check = HPX_MOVE(idle);
+    }
+
+    // Whether the mailbox writes nothing anymore into the block of a peer that
+    // isn't a member anymore: it was started over (reset_gone_peers in
+    // parcelport_mailbox's peer_reset.hpp), or it could be. On the control
+    // thread only.
+    bool node_memory::mailbox_is_idle(std::size_t const node) noexcept
+    {
+        using mailbox::member_state;
+
+        member_state const state = members_->state(node);
+        if (state != member_state::gone)
+            return state == member_state::absent;
+
+        std::lock_guard<std::mutex> l(idle_check_mtx);
+        return idle_check && idle_check(node);
+    }
+
+    // On a node: the last this run writes into the block of the given host,
+    // whether it has ended or not. Nothing is written if the host doesn't
+    // wait for it (see host_waits).
+    void node_memory::write_last_heartbeat(std::size_t const node) noexcept
+    {
+        if (!host_waits[node])
+            return;
+        host_waits[node] = false;
+        std::lock_guard<std::mutex> l(last_heartbeat_mtx);
+        put(control_at(blocks_[node], rank_).heartbeat, 0);
     }
 
     // The control thread: once per control_period, until disconnect().
@@ -1173,15 +1327,35 @@ namespace hpx::parcelset::policies::blackhole {
 
             std::uint64_t const beat = get(control_at(mine, node).heartbeat);
 
-            // A host has ended if its heartbeat reads 0 (see disconnect), or
-            // counts from the start again: that is a new host.
-            if (is_host(node) && !is_host(rank_) &&
-                (beat == 0 || beat < heartbeats[node].value))
+            // A host has ended if its heartbeat reads 0 (see disconnect and
+            // host_keeper.hpp), if its block was given back, or if a new host
+            // runs (see new_host_runs).
+            bool const from_node = is_host(node) && !is_host(rank_);
+            if (from_node)
             {
-                host_ended[node] = true;
+                bool const is_there =
+                    beat != host_block_given_back && !new_host_runs(node, beat);
+                if (!host_ended[node] && (beat == 0 || !is_there))
+                {
+                    host_ended[node] = true;
+                    host_ended_at[node] = now;
+                }
+                // the block of a host that has ended is there only while its
+                // heartbeat reads 0
+                if (host_ended[node] && (beat != 0 || !is_there))
+                    host_waits[node] = false;
             }
-            if (!host_is_over(node))
+
+            // The heartbeat goes on after the host has ended until the
+            // mailbox has stopped writing there, so that the host's keeper
+            // knows that this one may still write (see below).
+            if (!host_is_over(node) ||
+                (host_ended[node] && host_waits[node] &&
+                    !mailbox_is_idle(node)))
+            {
                 put(control_at(block, rank_).heartbeat, heartbeat_);
+                host_waits[node] = from_node;
+            }
 
             // The host says where its block is to every node that has
             // cleared it: a node that starts (see connect).
@@ -1241,11 +1415,18 @@ namespace hpx::parcelset::policies::blackhole {
             // A peer that has ended (its heartbeat reads 0, see disconnect)
             // without entering its final barrier: its start has failed after
             // this one had made it a member (another peer didn't answer it).
+            // Or a node that still runs, but has dropped this host.
             // It is over at once, also if peer_timeout_ is zero. One that
             // has entered the barrier is dropped by the mailbox, once HPX has
             // disconnected it and all it has sent was read. A host that was
-            // replaced by a new one has ended as well.
-            if ((beat == 0 || host_ended[node]) && !finished(node) &&
+            // replaced by a new one has ended as well. A host that has entered
+            // the barrier is dropped here, too, if the mailbox hasn't done so
+            // after host_drain_time, as its block isn't kept forever, and at
+            // once if its block is gone.
+            bool const drained = host_ended[node] &&
+                (beat != 0 || now - host_ended_at[node] > host_drain_time);
+            if ((beat == 0 || host_ended[node]) &&
+                (!finished(node) || drained) &&
                 members_->state(node) != member_state::absent)
             {
                 stopped_[node].store(true, std::memory_order_relaxed);
@@ -1253,7 +1434,7 @@ namespace hpx::parcelset::policies::blackhole {
                 {
                     std::fprintf(stderr,
                         "blackhole: peer %zu: peer %zu has ended without "
-                        "leaving\n",
+                        "leaving, or has dropped this one\n",
                         rank_, node);
                     continue;
                 }
@@ -1312,9 +1493,15 @@ namespace hpx::parcelset::policies::blackhole {
                 }
             }
 
-            // its block is gone: no word that it was dropped, no greeting
+            // Its block is about to go away: no word that it was dropped, no
+            // greeting, only the last heartbeat, once the mailbox has stopped
+            // writing there.
             if (host_ended[node])
+            {
+                if (mailbox_is_idle(node))
+                    write_last_heartbeat(node);
                 continue;
+            }
 
             // A run of the peer that was a member and has been dropped by
             // the mailbox: it has left (or died), and the mailbox has read
@@ -1326,11 +1513,24 @@ namespace hpx::parcelset::policies::blackhole {
             // this one doesn't stop with it. The state was loaded after the
             // reset (acquire), so the writes into its memory before are
             // ordered before this one.
+            //
+            // A host is told only when it has just been seen to run: one that
+            // was silent may be dead, and its block gone, if its keeper was
+            // killed as well. This is the last this run writes there, so the
+            // heartbeat of 0 follows, and the keeper doesn't wait for it.
             if (tokens_[node] != 0 && dropped_sent[node] != tokens_[node] &&
-                members_->state(node) == member_state::absent)
+                members_->state(node) == member_state::absent &&
+                (!from_node || seen.changed == now))
             {
                 put(control_at(block, rank_).dropped, tokens_[node]);
                 dropped_sent[node] = tokens_[node];
+
+                // Also a host that has left while it still runs is over for
+                // this run, so that no heartbeat follows the last one. A new
+                // run of it clears this when it joins.
+                if (from_node)
+                    stopped_[node].store(true, std::memory_order_relaxed);
+                write_last_heartbeat(node);
             }
 
             // a run of the peer that hasn't been answered yet has greeted
@@ -1457,16 +1657,23 @@ namespace hpx::parcelset::policies::blackhole {
         // This run is over: a heartbeat of 0 tells the peers, so that one
         // that joins now doesn't wait for an answer from this one (see
         // connect). The control thread counts from 1, so a run never writes
-        // 0 before. Only into the blocks it wrote its heartbeat into, and
-        // not into that of a host that is over (see host_is_over).
+        // 0 before. Only into the blocks it wrote its heartbeat into. That of
+        // a host that is over is there only while the host's heartbeat reads
+        // 0. One that was only silent may have died together with its keeper.
         for (std::size_t node = 0; node != blocks_.size(); ++node)
         {
             if (node == rank_ || blocks_[node] == nullptr || !reserved[node])
                 continue;
-            if (host_is_over(node) ||
-                (is_host(node) && !is_host(rank_) &&
-                    get(control_at(blocks_[rank_], node).heartbeat) == 0))
+            if (is_host(node) && !is_host(rank_))
             {
+                std::uint64_t const beat =
+                    get(control_at(blocks_[rank_], node).heartbeat);
+                if (!new_host_runs(node, beat) &&
+                    (beat == 0 ||
+                        (!host_is_over(node) && beat != host_block_given_back)))
+                {
+                    write_last_heartbeat(node);
+                }
                 continue;
             }
             put(control_at(blocks_[node], rank_).heartbeat, 0);
@@ -1560,6 +1767,10 @@ namespace hpx::parcelset::policies::blackhole {
         std::vector<bool> told(blocks_.size());
         for (std::size_t node = 0; node != blocks_.size(); ++node)
         {
+            // The control thread writes the last heartbeat into the block of a
+            // host only once the host isn't reachable, and under this lock: so
+            // nothing is written here after it.
+            std::lock_guard<std::mutex> l(last_heartbeat_mtx);
             if (!members_->reachable(node))
                 continue;
             told[node] = true;

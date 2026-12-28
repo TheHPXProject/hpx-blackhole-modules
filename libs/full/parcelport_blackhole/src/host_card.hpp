@@ -42,7 +42,8 @@ namespace hpx::parcelset::policies::blackhole::host_card {
     // bytes each, through windows of the card, write-combined; the host's own
     // block, the last one, of host_size bytes, in memory that the driver
     // allocates for the card. The device has to stay open until the process
-    // ends, as the windows and the memory belong to it.
+    // ends, as the windows and the memory belong to it. The host's keeper
+    // holds it open for longer (see host_keeper.hpp).
     //
     // ordering is that of the windows: 0 relaxed, 1 strict, 2 posted.
     //

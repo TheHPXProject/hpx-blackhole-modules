@@ -35,7 +35,10 @@ namespace hpx::parcelset::policies::blackhole {
     // nodes write to through the PCIe tile of the chip, and it writes to the
     // blocks of the nodes through windows of the card (TLB windows).
     //
-    // The memory isn't cleared when a program ends.
+    // The memory of the nodes isn't cleared when a program ends. That of the
+    // host's block goes back to the system: a second process, started by the
+    // host, keeps it until no node writes there anymore, also if the host
+    // crashes or is killed (see host_keeper.hpp in the sources).
     //
     // Peers come and go: a node may start after the others, leave or die,
     // while the host stays. Starting together is the same as every peer
@@ -163,6 +166,15 @@ namespace hpx::parcelset::policies::blackhole {
         // notice.
         static void fenced(std::size_t node, std::uint64_t token) noexcept;
 
+        // How a node finds out that the mailbox writes nothing anymore into
+        // the block of a peer that is gone: 'idle' is given the peer, and
+        // tells whether no message to or from it is in progress. The control
+        // thread asks that way once a host has ended, as it can't wait for
+        // the mailbox to start the peer over: nobody progresses the mailbox
+        // while HPX still starts. An empty function: don't ask anymore, for
+        // before the mailbox goes away.
+        static void set_idle_check(hpx::function<bool(std::size_t)> idle);
+
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts
         // the window back as it found it. Called when the parcelport's
@@ -205,6 +217,10 @@ namespace hpx::parcelset::policies::blackhole {
         static void control_step();
         static void greet(unsigned char* block) noexcept;
         static bool host_is_over(std::size_t node) noexcept;
+        static bool new_host_runs(
+            std::size_t node, std::uint64_t beat) noexcept;
+        static bool mailbox_is_idle(std::size_t node) noexcept;
+        static void write_last_heartbeat(std::size_t node) noexcept;
         static void clear_pair(std::size_t node) noexcept;
         static void clear_received(std::size_t node) noexcept;
         static membership_type* members_;

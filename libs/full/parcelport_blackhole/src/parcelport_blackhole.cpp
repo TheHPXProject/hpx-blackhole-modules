@@ -67,6 +67,24 @@ namespace hpx::parcelset {
                             mailbox_array();
                     })
             {
+                // Nothing is in progress if both reservations of the peer are
+                // free, as for reset_gone_peers in the mailbox parcelport.
+                // What starts later doesn't write to a peer that is gone.
+                node_memory::set_idle_check([this](std::size_t const peer) {
+                    int const p = static_cast<int>(peer);
+                    if (!this->sender_.try_reserve(p))
+                        return false;
+                    bool const idle = this->receiver_.try_reserve(p);
+                    if (idle)
+                        this->receiver_.release(p);
+                    this->sender_.release(p);
+                    return idle;
+                });
+            }
+
+            ~parcelport() override
+            {
+                node_memory::set_idle_check({});
             }
 
             // The heartbeat of the peer decides: it is given up only if it is

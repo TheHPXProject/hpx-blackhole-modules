@@ -48,7 +48,7 @@ set(parcelport_blackhole_headers
     hpx/parcelport_blackhole/node_memory.hpp
 )
 
-set(parcelport_blackhole_sources host_card.cpp node_memory.cpp
+set(parcelport_blackhole_sources host_card.cpp host_keeper.cpp node_memory.cpp
                                  parcelport_blackhole.cpp
 )
 

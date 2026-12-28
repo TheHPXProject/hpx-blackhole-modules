@@ -165,7 +165,7 @@ namespace hpx::parcelset::policies::blackhole::host_card {
             {
                 HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
                     "blackhole::host_card",
-                    "the block of a node at {:#x} isn't aligned to the "
+                    "the block of a node at {:#lx} isn't aligned to the "
                     "windows of the card",
                     node.address);
             }
@@ -220,7 +220,7 @@ namespace hpx::parcelset::policies::blackhole::host_card {
         {
             HPX_THROW_EXCEPTION(hpx::error::network_error,
                 "blackhole::host_card",
-                "the driver gave {} bytes at the address {:#x} on the network "
+                "the driver gave {} bytes at the address {:#lx} on the network "
                 "of the chip for the host's block, it needs {} bytes there",
                 buf.out.size, buf.out.noc_address, host_size);
         }

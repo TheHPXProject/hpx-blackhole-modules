@@ -143,6 +143,8 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
        stopped (e.g. in a debugger: raise it there). A peer that HPX's failure
        detection has fenced is taken for dead after one second of silence
        already, unless this is 0.
+       It also says how long a host that has ended waits for silent nodes
+       (see `If the host ends`_).
    * * ``sendimm``
      * ``1``
      * Whether to send parcels without queueing them first.
@@ -152,6 +154,46 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
    * * ``stop_timeout``
      * ``30``
      * How long to wait for the other nodes at the end, in seconds.
+
+If the host ends
+================
+
+The nodes write into the memory of the host's process. The card's driver frees
+that memory when the process ends, also when it crashes or is killed, while the
+nodes don't know about it yet. So the host starts a second process,
+``bh-host-keeper``, which holds the memory and does nothing while the host runs.
+Once the host has ended, it tells the nodes, waits until each of them has
+stopped writing, and ends. That usually takes a fraction of a second. A node
+whose heartbeat stands still for ``peer_timeout`` (at least 2 seconds, and 30 if
+it is 0) is taken for dead. One that runs, but whose worker threads are all busy
+while it exchanges messages with the host, delays the end until one of them is
+free. So does one that was sending the host a message of more than 512 KB, until
+HPX gives up waiting for locality 0 (``hpx.agas.rpc_timeout``, 60 seconds). A new
+host waits until the process has ended, but not much longer than
+``peer_timeout``.
+
+The nodes' processes don't end by themselves when the host is gone. All of them
+have to be ended before the application starts again, also those on nodes that
+the new one doesn't use: they would still exchange messages with the new nodes,
+which then can't end.
+
+What this process can't protect from:
+
+* It is killed itself. It ignores all signals but ``SIGKILL``. ``pkill -9 -f``
+  with the name of the application finds it too, as it has the same command
+  line, and batch systems and containers may kill all processes of a job at
+  once. If the host is the first process of a container, the kernel always kills
+  the other ones with it. End the nodes first in these cases. The host doesn't
+  notice if only this process is killed.
+* A node was stopped (e.g. in a debugger) for longer than ``peer_timeout``, and
+  goes on after its host has ended: it may still write for a moment, also whole
+  messages.
+* A node that starts just when the host dies, and isn't scheduled for more than
+  200 milliseconds right before its first heartbeat.
+
+The process is a copy of the host's, made when HPX starts, and HPX doesn't start
+on the host if it can't be made. It keeps the memory that the application has
+filled before that, even if the application frees or changes it afterwards.
 
 Testing without a card
 ======================
