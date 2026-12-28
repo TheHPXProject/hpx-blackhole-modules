@@ -72,28 +72,6 @@ namespace {
         return n;
     }
 
-    // Waits until the given locality's Blackhole parcelport exchanges messages
-    // with the given peer (or doesn't anymore, if 'reached' is false): true
-    // if that is so within the given time. Two nodes may become members of
-    // each other only a moment after the second one has started (see
-    // late_greeting in node_memory.cpp). An answer that doesn't arrive in
-    // time (it was sent through a link that is down) counts as not in time.
-    bool wait_for_link(hpx::id_type const& locality, std::size_t const peer,
-        bool const reached, std::chrono::seconds const within)
-    {
-        auto const deadline = std::chrono::steady_clock::now() + within;
-        for (;;)
-        {
-            hpx::future<bool> answer =
-                hpx::async(come_and_go_reaches_action(), locality, peer);
-            if (answer.wait_until(deadline) != hpx::future_status::ready)
-                return false;
-            if (answer.get() == reached)
-                return true;
-            hpx::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    }
-
     void leave(node& n)
     {
         hpx::post<come_and_go_leave_action>(n.locality);

@@ -26,6 +26,7 @@
 #include <hpx/parcelport_blackhole/node_memory.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <numeric>
@@ -124,6 +125,32 @@ inline bool come_and_go_reaches(std::size_t node)
     return hpx::parcelset::policies::blackhole::node_memory::reachable(node);
 }
 HPX_PLAIN_ACTION(come_and_go_reaches, come_and_go_reaches_action)
+
+// Waits until the given locality's Blackhole parcelport exchanges messages
+// with the given peer (or doesn't anymore, if 'reached' is false): true
+// if that is so within the given time. Two nodes may become members of
+// each other only a moment after the second one has started (see
+// late_greeting in node_memory.cpp). An answer that doesn't arrive in
+// time (it was sent through a link that is down) counts as not in time.
+inline bool wait_for_link(hpx::id_type const& locality, std::size_t const peer,
+    bool const reached, std::chrono::seconds const within)
+{
+    auto const deadline = std::chrono::steady_clock::now() + within;
+    for (;;)
+    {
+        hpx::future<bool> answer =
+            hpx::async(come_and_go_reaches_action(), locality, peer);
+        // a future that is ready says so after the deadline as well
+        if (answer.wait_until(deadline) != hpx::future_status::ready ||
+            std::chrono::steady_clock::now() > deadline)
+        {
+            return false;
+        }
+        if (answer.get() == reached)
+            return true;
+        hpx::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
 
 // Calls the given locality n times with a small message, and returns how
 // many parcels this locality sent with TCP meanwhile (the calls, if they

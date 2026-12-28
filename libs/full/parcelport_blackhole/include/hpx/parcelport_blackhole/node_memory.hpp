@@ -143,8 +143,9 @@ namespace hpx::parcelset::policies::blackhole {
         // Whether the run of a peer is over as far as this one can tell: a
         // new run of it has started (one process per node), it has ended, it
         // has finished (it writes only its heartbeat then), or its heartbeat
-        // has stood still for peer_timeout. The mailbox resets the counters
-        // of a gone peer only then (see mailbox_array::peer_stopped).
+        // has stood still for peer_timeout (less if HPX has fenced it, see
+        // fenced()). The mailbox resets the counters of a gone peer only then
+        // (see mailbox_array::peer_stopped).
         //
         // A heartbeat that stands still is no proof: a process that was only
         // stopped goes on later, and may still write what it was about to
@@ -152,6 +153,15 @@ namespace hpx::parcelset::policies::blackhole {
         // reads its counters, and they are cleared once more before its next
         // run joins (see clear_pair in the source).
         static bool stopped(std::size_t node) noexcept;
+
+        // HPX's failure detection has fenced the locality that is the given
+        // run (token) of a peer. If the peer's heartbeat stands still as
+        // well, the control thread takes it for dead after a second instead
+        // of after peer_timeout. A peer whose heartbeat counts up stays: it
+        // writes here, and wouldn't learn that it was dropped. The fence is
+        // forgotten then: if the peer dies later, that takes peer_timeout to
+        // notice.
+        static void fenced(std::size_t node, std::uint64_t token) noexcept;
 
         // Undo what init and connect changed outside this process: a node
         // that pointed its window at the host's block through /dev/mem puts
@@ -179,6 +189,10 @@ namespace hpx::parcelset::policies::blackhole {
         // the control thread, cleared when the peer joins again, read by
         // HPX worker threads
         static std::unique_ptr<std::atomic<bool>[]> stopped_;
+        // per peer: the run that HPX has fenced (see fenced()), 0 if none;
+        // set by HPX threads, cleared by the control thread once the
+        // heartbeat of the peer counts up
+        static std::unique_ptr<std::atomic<std::uint64_t>[]> fenced_;
         static std::uint64_t barriers_;
         // set once this run enters its final barrier, read by the control
         // thread: the peers drop it in order from then on (see control_step)
@@ -199,7 +213,8 @@ namespace hpx::parcelset::policies::blackhole {
         static std::atomic<bool> control_stop_;
         static std::uint64_t heartbeat_;
         // how long the heartbeat of a peer that takes part may stand still
-        // before it is taken for dead, zero for never
+        // before it is taken for dead, zero for never (at most a second if
+        // HPX has fenced it, see fenced())
         static std::chrono::seconds peer_timeout_;
 
         // the settings that all nodes have to agree on, and whether to check

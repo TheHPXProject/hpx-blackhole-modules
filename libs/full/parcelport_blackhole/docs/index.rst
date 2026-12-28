@@ -138,7 +138,9 @@ These are the settings in the section ``[hpx.parcel.blackhole]``:
        parcels fail, and a new run of it may join. 0 turns it off. Each peer's
        control thread counts its heartbeat up every millisecond, also while all
        its worker threads are busy, so it stands still only when the peer has
-       died or is stopped (e.g. in a debugger: raise it there).
+       died or is stopped (e.g. in a debugger: raise it there). A peer that
+       HPX's failure detection has fenced is taken for dead after one second
+       of silence already, unless this is 0.
    * * ``sendimm``
      * ``1``
      * Whether to send parcels without queueing them first.

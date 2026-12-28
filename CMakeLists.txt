@@ -22,10 +22,10 @@ if(NOT HPX_COMMIT)
   # (8683), the defaults of executor kinds outside HPX (8894), mailbox
   # transports that send from private memory (8928), pages written from the
   # pieces of a message (8945), hpx::traits::needs_preprocessing (8923), peers
-  # that come and go in the mailbox parcelports (8996), and the parcel handler
-  # choosing again when a parcelport's reach changes (9013). The nightly CI runs
-  # use master instead.
-  set(HPX_COMMIT "fe7c8a5a0c38c9dda1643800056a03181f22263f")
+  # that come and go in the mailbox parcelports (8996), the parcel handler
+  # choosing again when a parcelport's reach changes (9013), and
+  # parcelport::locality_fenced (9018). The nightly CI runs use master instead.
+  set(HPX_COMMIT "1b122107a084e95f6280e34ee3265ad86af2bc90")
 endif()
 
 enable_testing()

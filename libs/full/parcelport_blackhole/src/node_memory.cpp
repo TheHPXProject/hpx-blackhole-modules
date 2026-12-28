@@ -52,6 +52,7 @@ namespace hpx::parcelset::policies::blackhole {
     std::vector<unsigned char*> node_memory::blocks_;
     std::vector<std::uint64_t> node_memory::tokens_;
     std::unique_ptr<std::atomic<bool>[]> node_memory::stopped_;
+    std::unique_ptr<std::atomic<std::uint64_t>[]> node_memory::fenced_;
     std::uint64_t node_memory::barriers_ = 0;
     std::uint64_t node_memory::settings_ = 0;
     bool node_memory::uniform_check_ = true;
@@ -175,6 +176,11 @@ namespace hpx::parcelset::policies::blackhole {
         // liveness_window, see control_step.
         constexpr auto late_greeting = 4 * liveness_window;
 
+        // How long the heartbeat of a peer may stand still that HPX has
+        // fenced (see node_memory::fenced): the two agree then that the peer
+        // doesn't run, so this is much shorter than peer_timeout.
+        constexpr auto fenced_window = std::chrono::seconds(1);
+
         // How long a peer waits for the host, and for the peers that run, to
         // answer it.
         constexpr auto connect_timeout = std::chrono::seconds(60);
@@ -188,14 +194,17 @@ namespace hpx::parcelset::policies::blackhole {
 
         // The heartbeat of each peer as last seen in this block, when it
         // last changed, and since when it counts up: a peer that takes part
-        // and whose heartbeat stands still for peer_timeout_ has died, and
-        // one that runs unnoticed is greeted late (see control_step). Set up
-        // by connect(), then used by the control thread alone.
+        // and whose heartbeat stands still for peer_timeout_ (less if HPX has
+        // fenced it) has died, and one that runs unnoticed is greeted late
+        // (see control_step). Set up by connect(), then used by the control
+        // thread alone.
         struct heartbeat_seen
         {
             std::uint64_t value = 0;
             std::chrono::steady_clock::time_point changed;
             std::chrono::steady_clock::time_point counting;
+            // whether the previous step found this run fenced by HPX
+            bool fenced = false;
         };
         std::vector<heartbeat_seen> heartbeats;
 
@@ -923,6 +932,7 @@ namespace hpx::parcelset::policies::blackhole {
         // nothing has run on the peers yet as far as this run knows: a peer
         // that is gone before it joined has nothing to reset either
         stopped_ = std::make_unique<std::atomic<bool>[]>(n);
+        fenced_ = std::make_unique<std::atomic<std::uint64_t>[]>(n);
         barriers_ = 0;
         leaving_.store(false, std::memory_order_relaxed);
         reserved.assign(n, false);
@@ -1155,6 +1165,12 @@ namespace hpx::parcelset::policies::blackhole {
                 reserved[node] = true;
             }
 
+            // Whether HPX has fenced this run (see fenced()). Read before the
+            // heartbeat (acquire): if the next step reads another heartbeat,
+            // that one has arrived after this fence.
+            bool is_fenced = tokens_[node] != 0 &&
+                fenced_[node].load(std::memory_order_acquire) == tokens_[node];
+
             std::uint64_t const beat = get(control_at(mine, node).heartbeat);
 
             // A host has ended if its heartbeat reads 0 (see disconnect), or
@@ -1176,14 +1192,14 @@ namespace hpx::parcelset::policies::blackhole {
             }
 
             // A peer that takes part, but whose heartbeat has stood still
-            // for peer_timeout_, has died without anybody telling (its
-            // process was killed, its node reset): its run is over, and it
-            // becomes gone, as when HPX has disconnected it. Its control
-            // thread writes the heartbeat every control_period, also while
-            // all its worker threads are busy, so only a peer that doesn't
-            // run anymore (or is stopped, e.g. in a debugger) stands still.
-            // A peer that is absent is never made gone: its heartbeat is
-            // only what an earlier run left.
+            // for peer_timeout_ (less if HPX has fenced it, see below), has
+            // died without anybody telling (its process was killed, its node
+            // reset): its run is over, and it becomes gone, as when HPX has
+            // disconnected it. Its control thread writes the heartbeat every
+            // control_period, also while all its worker threads are busy, so
+            // only a peer that doesn't run anymore (or is stopped, e.g. in a
+            // debugger) stands still. A peer that is absent is never made gone:
+            // its heartbeat is only what an earlier run left.
             heartbeat_seen& seen = heartbeats[node];
             if (beat != seen.value)
             {
@@ -1195,9 +1211,26 @@ namespace hpx::parcelset::policies::blackhole {
                     seen.counting = now;
                 seen.value = beat;
                 seen.changed = now;
+
+                // It runs, whatever HPX has found: the fence is forgotten.
+                // Not one that the previous step hasn't seen yet: the peer
+                // may have written this heartbeat before that fence, and be
+                // silent since.
+                if (seen.fenced)
+                {
+                    fenced_[node].store(0, std::memory_order_relaxed);
+                    is_fenced = false;
+                }
             }
-            else if (peer_timeout_.count() != 0 &&
-                now - seen.changed > peer_timeout_)
+            seen.fenced = is_fenced;
+
+            // sooner if HPX has fenced this run
+            std::chrono::seconds const timeout = is_fenced ?
+                (std::min) (peer_timeout_, fenced_window) :
+                peer_timeout_;
+            bool const silent =
+                timeout.count() != 0 && now - seen.changed > timeout;
+            if (silent)
             {
                 // Its run is taken for dead, whoever has made it gone (also
                 // HPX, with hpx::force_disconnect): its counters may be
@@ -1225,33 +1258,33 @@ namespace hpx::parcelset::policies::blackhole {
                     continue;
                 }
             }
-            if (peer_timeout_.count() != 0 &&
-                now - seen.changed > peer_timeout_ && members_->make_gone(node))
+            if (silent && members_->make_gone(node))
             {
                 std::fprintf(stderr,
                     "blackhole: peer %zu: the heartbeat of peer %zu has "
-                    "stood still for %lld s, it is taken for dead\n",
-                    rank_, node, static_cast<long long>(peer_timeout_.count()));
+                    "stood still for %lld s%s, it is taken for dead\n",
+                    rank_, node, static_cast<long long>(timeout.count()),
+                    is_fenced ? " and HPX has fenced it" : "");
                 continue;
             }
 
             // A peer that has dropped this run while this one still takes it
             // for a member (or one that joins): it has taken this one for
             // dead, as this one's heartbeat stood still there for its
-            // peer_timeout (this process was stopped, e.g. in a debugger,
-            // or wasn't scheduled), and it has reset the pair. A false
-            // alarm, as this one runs. That run of the peer doesn't admit
-            // this one again (it has seen this run's token, see below), and
-            // it writes nothing into this block anymore but its heartbeat
-            // (see dropped). So the link between the two is down for good:
-            // the peer becomes gone here as well, and stopped, so that the
-            // mailbox fails the parcels to it and resets the pair here, and
-            // the parcel handler sends the next ones through another
-            // parcelport, if one reaches it (see reach_report.hpp in
-            // parcelport_mailbox). Without this, the sends to it would
-            // stall, as it doesn't give credits back anymore. The localities
-            // themselves are still there: only this parcelport doesn't
-            // connect them anymore.
+            // peer_timeout, or less if HPX had fenced this one there (this
+            // process was stopped, e.g. in a debugger, or wasn't scheduled),
+            // and it has reset the pair. A false alarm, as this one runs.
+            // That run of the peer doesn't admit this one again (it has seen
+            // this run's token, see below), and it writes nothing into this
+            // block anymore but its heartbeat (see dropped). So the link
+            // between the two is down for good: the peer becomes gone here
+            // as well, and stopped, so that the mailbox fails the parcels to
+            // it and resets the pair here, and the parcel handler sends the
+            // next ones through another parcelport, if one reaches it (see
+            // parcelhandler::reachability_changed in HPX). Without this, the
+            // sends to it would stall, as it doesn't give credits back
+            // anymore. The localities themselves are still there: only this
+            // parcelport doesn't connect them anymore.
             //
             // The peer also says so if this one has greeted it when it was
             // about to leave: it doesn't admit this one then.
@@ -1268,11 +1301,11 @@ namespace hpx::parcelset::policies::blackhole {
                 if (members_->make_gone(node))
                 {
                     std::fprintf(stderr,
-                        "blackhole: peer %zu: peer %zu has dropped this one "
-                        "(it "
-                        "leaves, or this one's heartbeat stood still there for "
-                        "longer than hpx.parcel.blackhole.peer_timeout), the "
-                        "two don't exchange messages anymore\n",
+                        "blackhole: peer %zu: peer %zu has dropped this one: "
+                        "it leaves, or this one's heartbeat stood still there "
+                        "for longer than hpx.parcel.blackhole.peer_timeout, or "
+                        "than a second if HPX had fenced it. The two don't "
+                        "exchange messages anymore\n",
                         rank_, node);
                     continue;
                 }
@@ -1484,6 +1517,18 @@ namespace hpx::parcelset::policies::blackhole {
     bool node_memory::stopped(std::size_t const node) noexcept
     {
         return finished(node) || stopped_[node].load(std::memory_order_relaxed);
+    }
+
+    // Relaxed is enough: only a hint, which publishes nothing (the control
+    // thread's acquire only orders its own reads). Not before connect() has
+    // set up the peers.
+    void node_memory::fenced(
+        std::size_t const node, std::uint64_t const token) noexcept
+    {
+        if (fenced_ && node < blocks_.size() && node != rank_)
+        {
+            fenced_[node].store(token, std::memory_order_relaxed);
+        }
     }
 
     // Among the members only: the others don't take part, and a member that
