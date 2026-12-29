@@ -13,6 +13,7 @@ set(async_tensix_headers
     hpx/async_tensix/datapar_backend.hpp
     hpx/async_tensix/detail/block_layout.hpp
     hpx/async_tensix/detail/core_lock.hpp
+    hpx/async_tensix/detail/fence_each_core.hpp
     hpx/async_tensix/detail/kernel_lookup.hpp
     hpx/async_tensix/detail/tensix_tile.hpp
     hpx/async_tensix/device_memory.hpp
@@ -30,8 +31,14 @@ set(async_tensix_headers
 )
 
 set(async_tensix_sources
-    block_layout.cpp chunking_costs.cpp core_lock.cpp core_pool.cpp
-    device_memory.cpp tensix_core.cpp ttsim_memory.cpp
+    block_layout.cpp
+    chunking_costs.cpp
+    core_lock.cpp
+    core_pool.cpp
+    device_memory.cpp
+    fence_each_core.cpp
+    tensix_core.cpp
+    ttsim_memory.cpp
 )
 
 # The replay of tt-metal's command lists on the card, see HPX_SetupTensix.cmake.
@@ -53,6 +60,7 @@ add_hpx_module(
   GLOBAL_HEADER_GEN ON
   EXCLUDE_FROM_GLOBAL_HEADER
     "hpx/async_tensix/chip_memory.hpp" "hpx/async_tensix/detail/core_lock.hpp"
+    "hpx/async_tensix/detail/fence_each_core.hpp"
     "hpx/async_tensix/detail/tensix_tile.hpp"
   SOURCES ${async_tensix_sources}
   HEADERS ${async_tensix_headers}

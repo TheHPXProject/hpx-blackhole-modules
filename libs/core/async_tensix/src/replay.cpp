@@ -7,6 +7,7 @@
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/chip_memory.hpp>
 #include <hpx/async_tensix/replay.hpp>
+#include <hpx/modules/functional.hpp>
 
 // tt_metal_replay of TheHPXProject/tt-metal, used by this file and
 // chip_memory.hpp alone
@@ -99,12 +100,23 @@ namespace hpx::tensix::experimental {
 
     void replayed_command_list::write_to_device()
     {
-        data_->list.write_to_device(data_->queue.memory);
+        // The caller may be suspended next and continue on another core, see
+        // chip_memory; also if this throws
+        auto& memory = data_->queue.memory;
+        auto const fence =
+            hpx::experimental::scope_exit([&] { memory.fence(); });
+
+        data_->list.write_to_device(memory);
     }
 
     void replayed_command_list::replay(command_list_args const& args)
     {
         auto& queue = data_->queue;
+
+        // As in write_to_device
+        auto const fence =
+            hpx::experimental::scope_exit([&] { queue.memory.fence(); });
+
         if (!args.tensors.empty() || !args.runtime_args.empty() ||
             !args.common_runtime_args.empty())
         {

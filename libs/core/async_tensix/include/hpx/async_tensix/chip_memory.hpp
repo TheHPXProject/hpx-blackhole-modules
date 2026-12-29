@@ -48,7 +48,9 @@ namespace hpx::tensix::experimental {
     ///
     /// Only for the tiles a handover names: an access to a tile without a
     /// clock is never answered, and can block the node until the card is
-    /// reset. Not for use by several threads at once.
+    /// reset. Not for use by several threads at once. Call fence() before the
+    /// HPX thread is suspended in any other way than by yield(): it may continue
+    /// on another core, whose fences don't wait for the writes of this one.
     HPX_CXX_CORE_EXPORT class HPX_CORE_EXPORT chip_memory final
       : public tt::tt_metal::replay::DeviceMemory
     {
@@ -57,7 +59,9 @@ namespace hpx::tensix::experimental {
         static constexpr unsigned default_num_windows = 32;
 
         /// Throws unless this is an L2CPU of a Blackhole card. Takes the
-        /// windows only when they are used first.
+        /// windows only when they are used first. Taking one waits for the
+        /// stores that an earlier program has left behind on any core of this
+        /// node, and throws if it can't run on all of them.
         explicit chip_memory(unsigned first_window = default_first_window,
             unsigned num_windows = default_num_windows);
         ~chip_memory() override;

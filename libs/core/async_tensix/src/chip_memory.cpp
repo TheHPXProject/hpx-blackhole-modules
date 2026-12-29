@@ -6,6 +6,7 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/chip_memory.hpp>
+#include <hpx/async_tensix/detail/fence_each_core.hpp>
 #include <hpx/async_tensix/detail/tensix_tile.hpp>
 #include <hpx/modules/execution_base.hpp>
 #include <hpx/modules/type_support.hpp>
@@ -138,12 +139,25 @@ namespace hpx::tensix::experimental {
         // Takes the window of a slot when it is used first
         void take(slot& s)
         {
+            // For the writes through the other windows: if this throws, the
+            // thread may continue on another core, already while HPX creates
+            // the exception (it collects the backtrace on another thread)
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+
             unsigned const index =
                 first_window + static_cast<unsigned>(&s - slots.data());
             auto lock = std::make_unique<l2cpu::file>(
                 "/run/hpx-tensix-window-" + std::to_string(index), O_CREAT);
             detail::check(::flock(lock->get(), LOCK_EX | LOCK_NB) == 0,
                 "another program uses this window");
+
+            // The program that had the window before may have been killed, with
+            // stores still on their way through it: they could go to the wrong
+            // tile if it moved now. No new ones can come, as the lock is free
+            // only once that program has ended. For each window, as its
+            // program may have ended after the ones before were taken.
+            detail::fence_each_core();
+
             s.window = std::make_unique<l2cpu::window>(memory, index);
             s.lock = HPX_MOVE(lock);
         }
@@ -154,7 +168,10 @@ namespace hpx::tensix::experimental {
         void for_each_piece(std::uint32_t const x, std::uint32_t const y,
             std::uint64_t address, std::size_t const size_B, F&& f)
         {
-            detail::check(address % 4 == 0 && size_B % 4 == 0,
+            bool const aligned = address % 4 == 0 && size_B % 4 == 0;
+            if (!aligned)    // before throwing, as in take()
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            detail::check(aligned,
                 "chip_memory: addresses and sizes must be multiples of 4");
             std::size_t done = 0;
             while (done != size_B)
@@ -228,6 +245,9 @@ namespace hpx::tensix::experimental {
 
     void chip_memory::yield()
     {
+        // The thread may continue on another core, whose fences don't wait for
+        // the writes of this one.
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);
         hpx::execution_base::this_thread::yield("tensix::chip_memory::yield");
     }
 }    // namespace hpx::tensix::experimental
