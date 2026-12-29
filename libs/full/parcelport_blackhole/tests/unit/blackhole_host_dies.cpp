@@ -23,10 +23,16 @@
 //  3. the node is killed right before the host, and a new host starts at once:
 //     it waits until the block of the first one is given back, and runs;
 //  4. the node is still starting (HPX waits for one more locality, which never
-//     comes), so nobody progresses its mailbox: as in case 1.
+//     comes), so nobody progresses its mailbox: as in case 1;
+//  5. the host's keeper is killed right before the host, while messages are
+//     exchanged. On the card, the driver marks the host's heartbeat in the
+//     block of the node then (closed_mark in block_words.hpp), which this
+//     program does here: the node stops writing at once, not only after
+//     peer_timeout. The mark of another run of the host changes nothing.
 
 #include <hpx/config.hpp>
 
+#include "../../src/block_words.hpp"
 #include "blackhole_come_and_go.hpp"
 
 #include <hpx/include/process.hpp>
@@ -78,6 +84,7 @@ namespace {
     // 64 bytes number n + 1 of a block (control in node_memory.cpp). The node
     // is peer 0, the host is peer 1.
     constexpr std::size_t echo_word = 1;
+    constexpr std::size_t address_word = 4;
     constexpr std::size_t heartbeat_word = 5;
 
     // The block of a peer, to look at: a file that is open and mapped.
@@ -125,6 +132,17 @@ namespace {
             return word(peer, heartbeat_word);
         }
 
+        // What the card's driver does when the host's block is gone: 32 bits,
+        // into the upper half of the host's heartbeat
+        void mark_closed(std::size_t const peer, std::uint64_t const run) const
+        {
+            using namespace hpx::parcelset::policies::blackhole;
+            std::uint32_t const mark = closed_mark_of(run);
+            HPX_TEST_EQ(::pwrite(fd_, &mark, sizeof(mark),
+                            static_cast<off_t>(closed_mark_offset(peer))),
+                static_cast<ssize_t>(sizeof(mark)));
+        }
+
         std::vector<unsigned char> copy() const
         {
             return std::vector<unsigned char>(data_, data_ + size_);
@@ -166,6 +184,51 @@ namespace {
                 ::kill(pid, SIGKILL);
         }
     };
+
+    // Whether the process hasn't ended. kill(pid, 0) isn't enough: it succeeds
+    // as well for one that has ended, but that nobody has waited for yet.
+    bool is_running(pid_t const pid)
+    {
+        std::string stat;
+        std::getline(
+            std::ifstream("/proc/" + std::to_string(pid) + "/stat") >> std::ws,
+            stat);
+
+        // "pid (name) state ...", the name may contain anything
+        auto const name_end = stat.rfind(')');
+        if (name_end == std::string::npos || name_end + 2 >= stat.size())
+            return false;
+        char const state = stat[name_end + 2];
+        return state != 'Z' && state != 'X';
+    }
+
+    // The keeper of the host that uses the given file as its block. The keeper
+    // isn't a child of the host, but has its name and the block mapped.
+    pid_t find_keeper(std::string const& host_file)
+    {
+        for (auto const& entry : fs::directory_iterator("/proc"))
+        {
+            std::string const pid = entry.path().filename().string();
+            if (pid.find_first_not_of("0123456789") != std::string::npos)
+                continue;
+            std::string name;
+            std::getline(
+                std::ifstream("/proc/" + pid + "/comm") >> std::ws, name);
+            if (name != "bh-host-keeper")
+                continue;
+            std::ifstream maps("/proc/" + pid + "/maps");
+            for (std::string line; std::getline(maps, line);)
+            {
+                if (line.size() >= host_file.size() &&
+                    line.compare(line.size() - host_file.size(),
+                        host_file.size(), host_file) == 0)
+                {
+                    return static_cast<pid_t>(std::stol(pid));
+                }
+            }
+        }
+        return 0;
+    }
 
     // Starts this program again as the host or a node, see main.
     pid_t start_self(char* const* argv)
@@ -245,11 +308,9 @@ namespace {
         // a node that comes too late finds this
         HPX_TEST_EQ(node_block.heartbeat(1), ~std::uint64_t(0));
 
-        // still runs, whether it is a child of this process (the signal alone
-        // would reach a dead one as well) or not
+        // still runs, and writes nothing
         std::this_thread::sleep_for(1500ms);
-        HPX_TEST_EQ(::kill(node, 0), 0);
-        HPX_TEST(::waitpid(node, nullptr, WNOHANG) <= 0);
+        HPX_TEST(is_running(node));
         HPX_TEST(host_block.copy() == last);
     }
 
@@ -300,7 +361,7 @@ namespace {
 
         // Nobody writes there anymore, while the node still runs.
         std::this_thread::sleep_for(1500ms);
-        HPX_TEST_EQ(::kill(node, 0), 0);
+        HPX_TEST(is_running(node));
         HPX_TEST(host_block.copy() == given_back);
     }
 
@@ -324,6 +385,76 @@ namespace {
                   << " ms" << std::endl;
         HPX_TEST(waited > peer_timeout - 2s);
         second.kill_host();
+    }
+
+    // case 5
+    void kill_keeper(char* argv[], std::string const& device)
+    {
+        std::string const files = device + "_keeper";
+        host_and_node processes;
+        processes.start(argv, files, true);
+        pid_t const node = processes.node.pid;
+
+        using hpx::parcelset::policies::blackhole::node_memory;
+        block const node_block(files + ".0", node_memory::size);
+        block const host_block(files + ".1", node_memory::host_size);
+        std::uint64_t const run = node_block.word(1, address_word) & 0xfff;
+        HPX_TEST_NEQ(run, std::uint64_t(0));
+
+        // The mark of an earlier run comes late. The host overwrites it within
+        // a millisecond, so the node may miss one: several.
+        for (int i = 0; i != 50; ++i)
+        {
+            node_block.mark_closed(1, run == 1 ? 2 : run - 1);
+            std::this_thread::sleep_for(3ms);
+        }
+        std::uint64_t const beat = host_block.heartbeat(0);
+        std::this_thread::sleep_for(100ms);
+        HPX_TEST_LT(beat, host_block.heartbeat(0));    // goes on
+        HPX_TEST_EQ(node_block.heartbeat(1) >> 32, std::uint64_t(0));
+
+        guarded_process keeper;
+        keeper.pid = find_keeper(files + ".1");
+        HPX_TEST_NEQ(keeper.pid, 0);
+        if (keeper.pid == 0)
+            return;
+        HPX_TEST_EQ(::kill(keeper.pid, SIGKILL), 0);
+        keeper.pid = 0;
+        processes.kill_host();
+
+        // nobody keeps the block, and the node doesn't know it yet
+        HPX_TEST(wait_until([&] { return host_block.lock(); }, 1s));
+        std::uint64_t const last = host_block.heartbeat(0);
+        std::this_thread::sleep_for(100ms);
+        HPX_TEST_LT(last, host_block.heartbeat(0));
+
+        // the driver
+        node_block.mark_closed(1, run);
+        auto const start = clock_type::now();
+        std::uint64_t seen = host_block.heartbeat(0);
+        auto changed = start;
+        while (clock_type::now() - start < 100ms)
+        {
+            if (std::uint64_t const now = host_block.heartbeat(0); now != seen)
+            {
+                seen = now;
+                changed = clock_type::now();
+            }
+        }
+        std::cout
+            << "5. the keeper was killed as well: the node wrote its last "
+               "heartbeat "
+            << std::chrono::duration_cast<std::chrono::microseconds>(
+                   changed - start)
+                   .count()
+            << " us after the driver's mark" << std::endl;
+
+        // nothing at all after that, also no last heartbeat of 0
+        std::vector<unsigned char> const after = host_block.copy();
+        HPX_TEST_NEQ(host_block.heartbeat(0), std::uint64_t(0));
+        std::this_thread::sleep_for(1500ms);
+        HPX_TEST(is_running(node));
+        HPX_TEST(host_block.copy() == after);
     }
 
     // case 4
@@ -458,6 +589,7 @@ int main(int argc, char* argv[])
             kill_host(argv, device, true);
             start_again(argv, device);
             node_starts(argv, device);
+            kill_keeper(argv, device);
         }
         catch (std::exception const& e)
         {

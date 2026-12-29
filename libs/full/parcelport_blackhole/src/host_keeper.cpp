@@ -94,10 +94,11 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
             return get(*node.ready) == node.ready_value;
         }
 
-        // Closes all files but the given one, which isn't one of the first
+        // Closes all files but the given ones, which aren't among the first
         // three: these become /dev/null. Whoever waits for the end of the
         // host's output would wait for the keeper otherwise.
-        void close_other_files(int const keep) noexcept
+        void close_other_files(
+            int const host, std::vector<int> const& keep_open) noexcept
         {
             int const null = ::open("/dev/null", O_RDWR);
             for (int fd = 0; fd != 3; ++fd)
@@ -120,8 +121,25 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
                 for (unsigned fd = first; fd <= last && fd < end; ++fd)
                     ::close(static_cast<int>(fd));
             };
-            close_range(3, static_cast<unsigned>(keep) - 1);
-            close_range(static_cast<unsigned>(keep) + 1, ~0u);
+
+            // what is between two files that stay open, from the lowest on
+            for (int first = 3;;)
+            {
+                int next = host >= first ? host : -1;
+                for (int const fd : keep_open)
+                {
+                    if (fd >= first && (next < 0 || fd < next))
+                        next = fd;
+                }
+                if (next < 0)
+                {
+                    close_range(static_cast<unsigned>(first), ~0u);
+                    return;
+                }
+                close_range(static_cast<unsigned>(first),
+                    static_cast<unsigned>(next) - 1);
+                first = next + 1;
+            }
         }
 
         // Returns once the host has ended: the other end of the socket is
@@ -200,13 +218,15 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
                 }
             }
 
-            // 4. The mappings were the last references to the device.
+            // 4. The mappings and keep_open were the last references to the
+            // device.
             ::_exit(0);
         }
 
         [[noreturn]] void run_keeper(int const socket,
             std::vector<watched_node> const& nodes,
-            std::chrono::seconds const silent_timeout) noexcept
+            std::chrono::seconds const silent_timeout,
+            std::vector<int> const& keep_open) noexcept
         {
             // What ends the host mustn't end the keeper: Ctrl-C and whatever
             // else is sent to the host's process group or its session.
@@ -223,7 +243,7 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
             int const host = ::fcntl(socket, F_DUPFD, 3);
             if (host < 0)
                 ::_exit(1);
-            close_other_files(host);
+            close_other_files(host, keep_open);
 
             seen_heartbeats seen;
             auto const now = clock::now();
@@ -239,7 +259,8 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
     }    // namespace
 
     void start(std::vector<watched_node> const& nodes,
-        std::chrono::seconds const silent_timeout)
+        std::chrono::seconds const silent_timeout,
+        std::vector<int> const& keep_open)
     {
         auto const fail = [](char const* what) {
             HPX_THROW_EXCEPTION(hpx::error::network_error,
@@ -268,7 +289,7 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
         ::pthread_sigmask(SIG_SETMASK, &all, &before);
         pid_t const pid = ::fork();
         if (pid == 0)
-            run_keeper(sockets[1], nodes, silent_timeout);
+            run_keeper(sockets[1], nodes, silent_timeout, keep_open);
 
         int const error = errno;
         ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
@@ -297,7 +318,10 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
 #else
     // Only the card needs the keeper, and the host reaches the card only on
     // Linux (see host_card.cpp). Files stay as long as anybody maps them.
-    void start(std::vector<watched_node> const&, std::chrono::seconds) {}
+    void start(std::vector<watched_node> const&, std::chrono::seconds,
+        std::vector<int> const&)
+    {
+    }
 #endif
 }    // namespace hpx::parcelset::policies::blackhole::host_keeper
 

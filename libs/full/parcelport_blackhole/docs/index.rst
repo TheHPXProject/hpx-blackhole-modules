@@ -172,6 +172,16 @@ HPX gives up waiting for locality 0 (``hpx.agas.rpc_timeout``, 60 seconds). A ne
 host waits until the process has ended, but not much longer than
 ``peer_timeout``.
 
+If that process is killed as well, the card's driver tells the nodes. The host
+registers this with ``TENSTORRENT_IOCTL_SET_NOC_CLEANUP`` of tt-kmd 2.13.0, and
+doesn't start if the driver doesn't have that. If only registering it for a node
+fails later on, the host prints a warning and goes on: the driver won't tell
+that node then. The nodes stop writing within about a millisecond after the
+driver has told them, not only after ``peer_timeout``. The driver doesn't wait
+for that: it frees the memory and switches off its address right after telling
+them, so a write that is on its way at that moment may still arrive in the freed
+memory.
+
 The nodes' processes don't end by themselves when the host is gone. All of them
 have to be ended before the application starts again, also those on nodes that
 the new one doesn't use: they would still exchange messages with the new nodes,
@@ -179,8 +189,9 @@ which then can't end.
 
 What this process can't protect from:
 
-* It is killed itself. It ignores all signals but ``SIGKILL`` (and ``SIGSTOP``,
-  which only delays it until it is continued). ``pkill -9 -f``
+* It is killed itself: then only the card's driver tells the nodes, see above.
+  It ignores all signals but ``SIGKILL`` (and ``SIGSTOP``, which only delays it
+  until it is continued). ``pkill -9 -f``
   with the name of the application finds it too, as it has the same command
   line, and batch systems and containers may kill all processes of a job at
   once. If the host is the first process of a container, the kernel always kills

@@ -21,6 +21,26 @@ endforeach()
 
 add_hpx_unit_test("modules.parcelport_blackhole" blackhole_device_memcpy)
 
+# What tells the nodes that the host and its keeper are gone. The library
+# doesn't export it, so its sources are compiled into the test. A static library
+# has the symbols, twice would be an error then.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(sources blackhole_host_closed.cpp)
+
+  if(NOT HPX_WITH_STATIC_LINKING)
+    list(APPEND sources ../../src/host_card.cpp ../../src/host_keeper.cpp)
+  endif()
+
+  add_hpx_executable(
+    blackhole_host_closed_test INTERNAL_FLAGS
+    SOURCES ${sources}
+    EXCLUDE_FROM_ALL
+    FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+  )
+
+  add_hpx_unit_test("modules.parcelport_blackhole" blackhole_host_closed)
+endif()
+
 # These need no card: files that the localities share take the place of the
 # memory of the nodes. TCP starts the localities.
 if(HPX_WITH_PARCELPORT_TCP)

@@ -52,6 +52,15 @@ namespace hpx::parcelset::policies::blackhole::host_card {
     // again.
     mapped_blocks map(int fd, std::vector<node_block> const& nodes,
         std::size_t node_size, std::size_t host_size, int ordering);
+
+    // Has the driver write value to an address on the network of the chip
+    // (where.address, a multiple of 4) once nobody has the given open file of
+    // the card's device anymore, however that comes about: also if its
+    // processes crash or are killed. Each open file has room for one such
+    // write, a second call replaces it, and enabled = false removes it.
+    // Returns false if the driver refuses it, with the reason in errno.
+    bool write_when_closed(int fd, node_block const& where, std::uint32_t value,
+        bool enabled = true) noexcept;
 }    // namespace hpx::parcelset::policies::blackhole::host_card
 
 #endif
