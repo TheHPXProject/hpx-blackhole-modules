@@ -1,0 +1,101 @@
+# Copyright (c) 2026 Arpit Khandelwal
+# Copyright (c) 2026 TheHPXProject
+#
+# SPDX-License-Identifier: BSL-1.0
+# Distributed under the Boost Software License, Version 1.0. (See accompanying
+# file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+
+# Cancels the CI runs of a pull request once it is merged or closed, or when
+# asked for by the label 'cancel-ci' or a comment with '/cancel-ci'. The same as
+# HPX's workflow of this name.
+
+name: Cancel Workflows
+
+on:
+  pull_request_target:
+    types: [labeled, closed]
+  issue_comment:
+    types: [created]
+
+jobs:
+  cancel-all:
+    # Trigger if the PR is merged or closed (GitHub lets its runs go on), if
+    # label 'cancel-ci' is added, OR if a comment contains '/cancel-ci'
+    if: |
+      (github.event_name == 'pull_request_target' && github.event.action == 'closed') ||
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'cancel-ci') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/cancel-ci'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Authorize and Extract PR Number
+        id: context
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          AUTHOR_ASSOC: ${{ github.event.comment.author_association }}
+          COMMENT_USER_ID: ${{ github.event.comment.user.id }}
+          PR_AUTHOR_ID: ${{ github.event.issue.user.id }}
+        run: |
+          if [ "$EVENT_NAME" == "issue_comment" ]; then
+            # Authorize: Maintainers (OWNER, MEMBER, COLLABORATOR) or PR Author
+            if [[ "$AUTHOR_ASSOC" =~ ^(OWNER|MEMBER|COLLABORATOR)$ ]] || [ "$COMMENT_USER_ID" == "$PR_AUTHOR_ID" ]; then
+              echo "User authorized."
+            else
+              echo "Error: Unauthorized user attempted to cancel CI."
+              exit 1
+            fi
+            echo "pr_number=${{ github.event.issue.number }}" >> "$GITHUB_OUTPUT"
+          else
+            # Adding labels is already restricted by GitHub to those with write
+            # access, closing a PR to those and its author
+            echo "pr_number=${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cancel Workflow Runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.context.outputs.pr_number }}
+          EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          echo "Cancelling runs for PR #$PR_NUMBER..."
+
+          # The runs API leaves pull_requests[] empty for PRs from forks, so
+          # select the runs by the head commit and the branch of the PR instead.
+          # Runs started by other events (a push, for instance) test the branch,
+          # not the PR.
+          HEAD_SHA=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)
+          HEAD_BRANCH=$(gh pr view "$PR_NUMBER" --json headRefName --jq .headRefName)
+          export HEAD_BRANCH
+          RUN_IDS=$(gh api --paginate \
+            "/repos/$GH_REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+            --jq '.workflow_runs[] | select(.status != "completed" and .head_branch == env.HEAD_BRANCH) | .id')
+
+          # This job may have waited for a runner for hours. If the PR was
+          # reopened since, the runs are those of the open PR.
+          if [ "$EVENT_ACTION" == "closed" ] &&
+              [ "$(gh pr view "$PR_NUMBER" --json state --jq .state)" == "OPEN" ]; then
+            echo "PR #$PR_NUMBER was reopened, nothing to cancel."
+            exit 0
+          fi
+
+          if [ -z "$RUN_IDS" ]; then
+            echo "No active runs found to cancel."
+          else
+            echo "Found the following run IDs to cancel:"
+            echo "$RUN_IDS"
+            for ID in $RUN_IDS; do
+              echo "Cancelling run $ID..."
+              gh run cancel "$ID" || echo "Failed to cancel run $ID (it might have already finished)"
+            done
+          fi
+
+          # Remove label if triggered by label
+          if [ "$EVENT_ACTION" == "labeled" ]; then
+            echo "Removing 'cancel-ci' label..."
+            gh pr edit "$PR_NUMBER" --remove-label "cancel-ci" || echo "Failed to remove label"
+          fi
