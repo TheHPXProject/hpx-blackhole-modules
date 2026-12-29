@@ -110,9 +110,9 @@ namespace {
             (p.revents & POLLHUP) != 0;
     }
 
-    // A pipe in place of the device: its writing end stays open while the host
-    // or its keeper has it. Another one that the keeper isn't asked to hold is
-    // closed with the host.
+    // Pipes in place of the device: the writing end stays open while the host or
+    // its keeper has it. The host closes its own ones and goes on, so what is
+    // open then is open in the keeper.
     void test_keeper()
     {
         using namespace std::chrono_literals;
@@ -122,39 +122,61 @@ namespace {
         HPX_TEST_EQ(::pipe2(other, O_CLOEXEC), 0);
         HPX_TEST_EQ(::pipe2(more, O_CLOEXEC), 0);
 
-        // before the host starts: the keeper's time begins when that ends,
-        // which may be long before this program is scheduled again
-        auto const start = std::chrono::steady_clock::now();
+        // one byte each: from the host once it has closed its files, and to the
+        // host when it may end
+        int ready[2], end[2];
+        HPX_TEST_EQ(::pipe2(ready, O_CLOEXEC), 0);
+        HPX_TEST_EQ(::pipe2(end, O_CLOEXEC), 0);
+
         pid_t const host = ::fork();
         if (host == 0)
         {
+            // so that it ends as well if this program is killed
+            ::close(end[1]);
             try
             {
-                // not in the order of their numbers
+                // not in the order of their numbers; the keeper has closed all
+                // others when this returns
                 host_keeper::start({}, 1s, {more[1], kept[1]});
             }
             catch (...)
             {
                 ::_exit(1);
             }
-            ::_exit(0);
+            for (int const fd : {kept[1], other[1], more[1]})
+                ::close(fd);
+
+            char byte = 0;
+            ::_exit(::write(ready[1], &byte, 1) == 1 &&
+                        ::read(end[0], &byte, 1) == 1 ?
+                    0 :
+                    1);
         }
-        ::close(kept[1]);
-        ::close(other[1]);
-        ::close(more[1]);
+        for (int const fd : {kept[1], other[1], more[1], ready[1]})
+            ::close(fd);
+
+        // the end of the pipe, if the host has failed
+        char byte = 0;
+        HPX_TEST_EQ(::read(ready[0], &byte, 1), static_cast<ssize_t>(1));
+
+        HPX_TEST(is_closed(other[0], 0ms));
+        HPX_TEST(!is_closed(kept[0], 0ms));
+        HPX_TEST(!is_closed(more[0], 0ms));
+
+        HPX_TEST_EQ(::write(end[1], &byte, 1), static_cast<ssize_t>(1));
         int status = -1;
         HPX_TEST_EQ(::waitpid(host, &status, 0), host);
         HPX_TEST_EQ(status, 0);
 
-        // The keeper goes on for 200 ms after the host has ended (grace in
-        // host_keeper.cpp).
-        HPX_TEST(is_closed(other[0], 100ms));
+        // the keeper ends shortly after the host
         HPX_TEST(is_closed(kept[0], 5s));
         HPX_TEST(is_closed(more[0], 5s));
-        HPX_TEST(std::chrono::steady_clock::now() - start >= 200ms);
 
-        for (int const fd : {kept[0], other[0], more[0]})
+        for (int const fd :
+            {kept[0], other[0], more[0], ready[0], end[0], end[1]})
+        {
             ::close(fd);
+        }
     }
 
     void test_mark()

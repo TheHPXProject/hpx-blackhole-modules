@@ -185,6 +185,23 @@ namespace {
         }
     };
 
+    // Whether the process hasn't ended. kill(pid, 0) isn't enough: it succeeds
+    // as well for one that has ended, but that nobody has waited for yet.
+    bool is_running(pid_t const pid)
+    {
+        std::string stat;
+        std::getline(
+            std::ifstream("/proc/" + std::to_string(pid) + "/stat") >> std::ws,
+            stat);
+
+        // "pid (name) state ...", the name may contain anything
+        auto const name_end = stat.rfind(')');
+        if (name_end == std::string::npos || name_end + 2 >= stat.size())
+            return false;
+        char const state = stat[name_end + 2];
+        return state != 'Z' && state != 'X';
+    }
+
     // The keeper of the host that uses the given file as its block. The keeper
     // isn't a child of the host, but has its name and the block mapped.
     pid_t find_keeper(std::string const& host_file)
@@ -291,11 +308,9 @@ namespace {
         // a node that comes too late finds this
         HPX_TEST_EQ(node_block.heartbeat(1), ~std::uint64_t(0));
 
-        // still runs, whether it is a child of this process (the signal alone
-        // would reach a dead one as well) or not
+        // still runs, and writes nothing
         std::this_thread::sleep_for(1500ms);
-        HPX_TEST_EQ(::kill(node, 0), 0);
-        HPX_TEST(::waitpid(node, nullptr, WNOHANG) <= 0);
+        HPX_TEST(is_running(node));
         HPX_TEST(host_block.copy() == last);
     }
 
@@ -346,7 +361,7 @@ namespace {
 
         // Nobody writes there anymore, while the node still runs.
         std::this_thread::sleep_for(1500ms);
-        HPX_TEST_EQ(::kill(node, 0), 0);
+        HPX_TEST(is_running(node));
         HPX_TEST(host_block.copy() == given_back);
     }
 
@@ -438,7 +453,7 @@ namespace {
         std::vector<unsigned char> const after = host_block.copy();
         HPX_TEST_NEQ(host_block.heartbeat(0), std::uint64_t(0));
         std::this_thread::sleep_for(1500ms);
-        HPX_TEST_EQ(::kill(node, 0), 0);
+        HPX_TEST(is_running(node));
         HPX_TEST(host_block.copy() == after);
     }
 

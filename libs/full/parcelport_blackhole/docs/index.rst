@@ -174,10 +174,12 @@ host waits until the process has ended, but not much longer than
 
 If that process is killed as well, the card's driver tells the nodes. The host
 registers this with ``TENSTORRENT_IOCTL_SET_NOC_CLEANUP`` of tt-kmd 2.13.0, and
-doesn't start if the driver refuses it. The nodes stop writing within about a
-millisecond then, not only after ``peer_timeout``. The driver doesn't wait for
-that: it frees the memory and switches off its address right after telling them,
-so a write that is on its way at that moment may still arrive in the freed
+doesn't start if the driver doesn't have that. If only registering it for a node
+fails later on, the host prints a warning and goes on: the driver won't tell
+that node then. The nodes stop writing within about a millisecond after the
+driver has told them, not only after ``peer_timeout``. The driver doesn't wait
+for that: it frees the memory and switches off its address right after telling
+them, so a write that is on its way at that moment may still arrive in the freed
 memory.
 
 The nodes' processes don't end by themselves when the host is gone. All of them
