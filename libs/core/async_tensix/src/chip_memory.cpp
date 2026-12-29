@@ -12,6 +12,7 @@
 #include <hpx/modules/type_support.hpp>
 
 #include "l2cpu_window.hpp"
+#include "read_words.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -228,11 +229,7 @@ namespace hpx::tensix::experimental {
         data_->for_each_piece(noc_x, noc_y, address, size_B,
             [&](data::slot&, l2cpu::word* from, std::size_t const offset,
                 std::size_t const n) {
-                for (std::size_t i = 0; i != n; ++i)
-                {
-                    std::uint32_t const value = from[i];
-                    std::memcpy(bytes + offset + 4 * i, &value, 4);
-                }
+                detail::read_words(from, bytes + offset, n);
             });
         hpx::atomic_thread_fence(std::memory_order_seq_cst);
     }
