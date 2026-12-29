@@ -59,7 +59,8 @@ permissions:
 
 concurrency:
   group: tensix-image-${{ github.event_name }}-${{ inputs.image_tag || github.ref }}
-  cancel-in-progress: false
+  # those of a pull request push no images
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   BUILD_ENV_IMAGE: ghcr.io/thehpxproject/hpx-tensix-build-env
