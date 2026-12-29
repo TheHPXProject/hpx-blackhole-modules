@@ -51,12 +51,15 @@ namespace hpx::parcelset::policies::blackhole::host_keeper {
     //  4. ends, which gives the block back to the driver.
     //
     // It also keeps the lock of the host's device: the next host starts only
-    // after that.
+    // after that. And it keeps the given files (keep_open) open until it ends:
+    // the card's driver tells the nodes once they are closed, for the case that
+    // the keeper is killed as well (see watch_for_end in node_memory.cpp).
     //
     // Call this with all blocks mapped, and before any node can know where
     // the host's block is. Throws if the keeper can't be started.
+    // The files must not be 0 to 2.
     void start(std::vector<watched_node> const& nodes,
-        std::chrono::seconds silent_timeout);
+        std::chrono::seconds silent_timeout, std::vector<int> const& keep_open);
 }    // namespace hpx::parcelset::policies::blackhole::host_keeper
 
 #endif

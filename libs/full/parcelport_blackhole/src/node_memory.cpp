@@ -163,7 +163,9 @@ namespace hpx::parcelset::policies::blackhole {
             // that a run writes here: it has ended, or it is a node that has
             // dropped this host. In the name of a host that has died its
             // keeper writes the 0, and host_block_given_back once the host's
-            // block is gone (see host_keeper.hpp).
+            // block is gone (see host_keeper.hpp). If the keeper was killed as
+            // well, the card's driver marks it (see closed_mark). Read with
+            // heartbeat_of.
             std::uint64_t heartbeat;
             // The token of the run of this peer that the writer has dropped:
             // it has left (or died), the writer has read all it sent, and
@@ -311,7 +313,7 @@ namespace hpx::parcelset::policies::blackhole {
         // The tag changes with every change of what the peers write into the
         // control area, or of the locality's format: a program from before it
         // is refused as one with other settings is.
-        constexpr std::uint64_t settings_tag = 0x5e7900000000;
+        constexpr std::uint64_t settings_tag = 0x5e7a00000000;
         constexpr std::uint64_t settings_value(
             bool checksum, std::size_t hosts) noexcept
         {
@@ -339,6 +341,16 @@ namespace hpx::parcelset::policies::blackhole {
         {
             void* const controls = block;
             return static_cast<control*>(controls)[node + 1];
+        }
+
+        // The heartbeat of a peer, as it is in the block of this one (mine). A
+        // mark of the card's driver is only found in that of a host, whose
+        // address names its run.
+        std::uint64_t heartbeat_of(
+            unsigned char* const mine, std::size_t const node) noexcept
+        {
+            return without_closed_mark(get(control_at(mine, node).heartbeat),
+                host_address[node] & run_bits);
         }
 
         // Sets one of the counters of the mailboxes in a block to zero:
@@ -379,6 +391,11 @@ namespace hpx::parcelset::policies::blackhole {
         public:
             explicit scoped_fd(int const fd) noexcept
               : fd_(fd)
+            {
+            }
+
+            scoped_fd(scoped_fd&& other) noexcept
+              : fd_(other.release())
             {
             }
 
@@ -684,6 +701,82 @@ namespace hpx::parcelset::policies::blackhole {
             return map(own, node_memory::host_size, host_offset);
         }
 
+        // On the host, for each node: the card's device, opened once more. When
+        // nobody has such a file open anymore, the driver writes the mark that
+        // the host's block is gone (see closed_mark) into the block of the
+        // node. The host's keeper has the files open as well, so this comes
+        // after all it does, and matters only if the keeper was killed, too:
+        // the nodes would go on writing to the address of the block until
+        // peer_timeout otherwise, and the next host may get the same one.
+        //
+        // It can't prevent the writes right at the release: the driver frees
+        // the block, and only then switches off its address, while a node sees
+        // the mark after about a millisecond (control_period).
+        //
+        // Files of their own, as the driver does one write for each. A process
+        // that ends releases the file with the highest number first (Linux
+        // 7.0), so these have higher ones than that of the block: the marks
+        // come before the block is freed. If the host and its keeper end at the
+        // same moment, a mark may also come shortly after that, when the next
+        // host runs already. That is why it names the run.
+        std::vector<scoped_fd> files_to_close;
+
+        std::vector<scoped_fd> open_files_to_close(
+            std::string const& device, int const own, std::size_t const nodes)
+        {
+            std::vector<scoped_fd> files;
+            files.reserve(nodes);
+            for (std::size_t node = 0; node != nodes; ++node)
+            {
+                // above that of the block (own), and the keeper needs the
+                // first three for itself
+                scoped_fd const fd(open_block(device, true, node, true));
+                files.emplace_back(::fcntl(
+                    fd.get(), F_DUPFD_CLOEXEC, (std::max) (3, own + 1)));
+                if (files.back().get() < 0)
+                    fail("can't open " + device + " once more");
+
+                // only whether the driver can do it: see watch_for_end
+                if (!host_card::write_when_closed(
+                        files.back().get(), {8, tiles[node].y, 0}, 0, false))
+                {
+                    fail("the card's driver can't tell the nodes when the "
+                         "host's program ends, a newer one is needed (tt-kmd "
+                         "2.13.0)");
+                }
+            }
+            return files;
+        }
+
+        // On the host: has the driver mark the end of this run in the block of
+        // the given node (see files_to_close). Only once the node has reserved
+        // its block, and before it learns where that of the host is. Without a
+        // card there is nothing to do.
+        void watch_for_end(std::size_t const node, std::size_t const rank,
+            std::uint64_t const run) noexcept
+        {
+            if (files_to_close.empty())
+                return;
+
+            static_assert(closed_mark_offset(0) ==
+                sizeof(control) + offsetof(control, heartbeat) +
+                    sizeof(std::uint32_t));
+            static_assert(closed_mark_offset(1) - closed_mark_offset(0) ==
+                sizeof(control));
+            if (!host_card::write_when_closed(files_to_close[node].get(),
+                    {8, tiles[node].y,
+                        tiles[node].address + closed_mark_offset(rank)},
+                    closed_mark_of(run)))
+            {
+                std::fprintf(stderr,
+                    "blackhole: the card's driver won't tell node %zu when "
+                    "this host's program ends (%s): if its keeper is killed as "
+                    "well, the node goes on writing to the address of the "
+                    "host's memory\n",
+                    node, std::strerror(errno));
+            }
+        }
+
         // On the host, with the card's device open (own): the nodes' blocks
         // through windows of the card, its own in memory that the driver of
         // the card allocates (see host_card.hpp).
@@ -847,24 +940,26 @@ namespace hpx::parcelset::policies::blackhole {
 
         // On the host: keeps its block after this process has ended, until no
         // node writes there anymore. No node knows where the block is yet.
-        auto const start_keeper =
-            [nodes, this_is_host](std::vector<unsigned char*> const& blocks) {
-                if (!this_is_host)
-                    return;
-                std::vector<host_keeper::watched_node> watched;
-                for (std::size_t node = 0; node != nodes; ++node)
-                {
-                    control& theirs = control_at(blocks[node], rank_);
-                    // What an earlier run has left, if the blocks are files:
-                    // the keeper takes the first change for a node that runs,
-                    // which may happen to count the same.
-                    put(control_at(blocks[rank_], node).heartbeat, 0);
-                    watched.push_back({&ready_at(blocks[node]), ready + node,
-                        &theirs.address, &theirs.heartbeat,
-                        &control_at(blocks[rank_], node).heartbeat});
-                }
-                host_keeper::start(watched, keeper_timeout(peer_timeout_));
-            };
+        auto const start_keeper = [nodes, this_is_host](
+                                      std::vector<unsigned char*> const& blocks,
+                                      std::vector<int> const& keep_open = {}) {
+            if (!this_is_host)
+                return;
+            std::vector<host_keeper::watched_node> watched;
+            for (std::size_t node = 0; node != nodes; ++node)
+            {
+                control& theirs = control_at(blocks[node], rank_);
+                // What an earlier run has left, if the blocks are files:
+                // the keeper takes the first change for a node that runs,
+                // which may happen to count the same.
+                put(control_at(blocks[rank_], node).heartbeat, 0);
+                watched.push_back({&ready_at(blocks[node]), ready + node,
+                    &theirs.address, &theirs.heartbeat,
+                    &control_at(blocks[rank_], node).heartbeat});
+            }
+            host_keeper::start(
+                watched, keeper_timeout(peer_timeout_), keep_open);
+        };
 
         // blocks_ is set last in each case: once it isn't empty the
         // parcelport counts as enabled (see enabled()), so nothing that can
@@ -901,10 +996,19 @@ namespace hpx::parcelset::policies::blackhole {
             // before each counter keeps the counter after the data (no
             // counter of 210,000 arrived early), and strict ordering costs a
             // factor of 30 in bandwidth
+            //
+            // The files first: if the driver refuses them, nothing is mapped
+            // yet that would keep the lock.
+            std::vector<scoped_fd> files =
+                open_files_to_close(device, own, nodes);
             auto mapped = map_from_host(own, nodes,
                 hpx::util::get_entry_as<int>(
                     cfg, "hpx.parcel.blackhole.host_ordering", 0));
-            start_keeper(mapped.blocks);
+            std::vector<int> keep_open;
+            for (scoped_fd const& file : files)
+                keep_open.push_back(file.get());
+            start_keeper(mapped.blocks, keep_open);
+            files_to_close = HPX_MOVE(files);
             host_noc_address_ = with_run_number(mapped.noc_address);
             blocks_ = HPX_MOVE(mapped.blocks);
         }
@@ -1061,7 +1165,7 @@ namespace hpx::parcelset::policies::blackhole {
         for (std::size_t node = 0; node != n; ++node)
         {
             heartbeats[node] =
-                heartbeat_seen{get(control_at(mine, node).heartbeat), now, now};
+                heartbeat_seen{heartbeat_of(mine, node), now, now};
         }
         last_step = now;
         members_ = &members;
@@ -1072,13 +1176,13 @@ namespace hpx::parcelset::policies::blackhole {
         // the host whatever it sees, it has said where its block is.
         std::vector<std::uint64_t> beats(n);
         for (std::size_t node = 0; node != n; ++node)
-            beats[node] = get(control_at(mine, node).heartbeat);
+            beats[node] = heartbeat_of(mine, node);
         std::this_thread::sleep_for(liveness_window);
         std::vector<bool> runs(n);
         for (std::size_t node = 0; node != n; ++node)
         {
             runs[node] = node != rank_ &&
-                (get(control_at(mine, node).heartbeat) != beats[node] ||
+                (heartbeat_of(mine, node) != beats[node] ||
                     (is_host(node) && !is_host(rank_)));
         }
 
@@ -1109,13 +1213,12 @@ namespace hpx::parcelset::policies::blackhole {
         {
             if (!runs[node])
                 continue;
-            std::uint64_t beat_seen = get(control_at(mine, node).heartbeat);
+            std::uint64_t beat_seen = heartbeat_of(mine, node);
             auto beat_changed = std::chrono::steady_clock::now();
             while (get(control_at(mine, node).echo) != token ||
                 members.state(node) != member_state::member)
             {
-                std::uint64_t const beat =
-                    get(control_at(mine, node).heartbeat);
+                std::uint64_t const beat = heartbeat_of(mine, node);
                 auto const now = std::chrono::steady_clock::now();
                 if (beat != beat_seen)
                 {
@@ -1324,6 +1427,8 @@ namespace hpx::parcelset::policies::blackhole {
                 if (get(ready_at(block)) != ready + node)
                     continue;
                 reserved[node] = true;
+                if (is_host(rank_))
+                    watch_for_end(node, rank_, host_noc_address_ & run_bits);
             }
 
             // Whether HPX has fenced this run (see fenced()). Read before the
@@ -1332,7 +1437,7 @@ namespace hpx::parcelset::policies::blackhole {
             bool is_fenced = tokens_[node] != 0 &&
                 fenced_[node].load(std::memory_order_acquire) == tokens_[node];
 
-            std::uint64_t const beat = get(control_at(mine, node).heartbeat);
+            std::uint64_t const beat = heartbeat_of(mine, node);
 
             // A host has ended if its heartbeat reads 0 (see disconnect and
             // host_keeper.hpp), if its block was given back, or if a new host
@@ -1673,8 +1778,7 @@ namespace hpx::parcelset::policies::blackhole {
                 continue;
             if (is_host(node) && !is_host(rank_))
             {
-                std::uint64_t const beat =
-                    get(control_at(blocks_[rank_], node).heartbeat);
+                std::uint64_t const beat = heartbeat_of(blocks_[rank_], node);
                 if (!new_host_runs(node, beat) &&
                     (beat == 0 ||
                         (!host_is_over(node) && beat != host_block_given_back)))

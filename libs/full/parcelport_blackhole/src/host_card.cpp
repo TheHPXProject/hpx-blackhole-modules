@@ -38,6 +38,7 @@ namespace hpx::parcelset::policies::blackhole::host_card {
             constexpr unsigned long allocate_dma_buf_cmd = _IO(magic, 3);
             constexpr unsigned long allocate_tlb_cmd = _IO(magic, 11);
             constexpr unsigned long configure_tlb_cmd = _IO(magic, 13);
+            constexpr unsigned long set_noc_cleanup_cmd = _IO(magic, 14);
 
             // memory the driver allocates, also mapped for the network of
             // the chip: noc_address is valid
@@ -109,10 +110,24 @@ namespace hpx::parcelset::policies::blackhole::host_card {
                 } out;
             };
 
+            struct set_noc_cleanup
+            {
+                std::uint32_t argsz;    // of this struct
+                std::uint32_t flags;
+                std::uint8_t enabled;
+                std::uint8_t x;
+                std::uint8_t y;
+                std::uint8_t noc;
+                std::uint32_t reserved0;
+                std::uint64_t addr;
+                std::uint64_t data;    // the lower 32 bits are written
+            };
+
             // the layouts as the driver expects them
             static_assert(sizeof(allocate_dma_buf) == 24 + 40);
             static_assert(sizeof(allocate_tlb) == 16 + 32);
             static_assert(sizeof(configure_tlb) == 8 + 32 + 8);
+            static_assert(sizeof(set_noc_cleanup) == 16 + 16);
         }    // namespace kmd
 
         // The windows of 2 MB: the card has 202 of them, and only eight of
@@ -236,12 +251,31 @@ namespace hpx::parcelset::policies::blackhole::host_card {
         result.noc_address = buf.out.noc_address;
         return result;
     }
+
+    bool write_when_closed(int const fd, node_block const& where,
+        std::uint32_t const value, bool const enabled) noexcept
+    {
+        kmd::set_noc_cleanup cleanup{};
+        cleanup.argsz = sizeof(cleanup);
+        cleanup.enabled = enabled ? 1 : 0;
+        cleanup.x = static_cast<std::uint8_t>(where.x);
+        cleanup.y = static_cast<std::uint8_t>(where.y);
+        cleanup.addr = where.address;
+        cleanup.data = value;
+        return ::ioctl(fd, kmd::set_noc_cleanup_cmd, &cleanup) == 0;
+    }
 #else
     mapped_blocks map(
         int, std::vector<node_block> const&, std::size_t, std::size_t, int)
     {
         HPX_THROW_EXCEPTION(hpx::error::not_implemented, "blackhole::host_card",
             "the host can only take part in the Blackhole parcelport on Linux");
+    }
+
+    bool write_when_closed(int, node_block const&, std::uint32_t, bool) noexcept
+    {
+        errno = ENOSYS;
+        return false;
     }
 #endif
 }    // namespace hpx::parcelset::policies::blackhole::host_card
