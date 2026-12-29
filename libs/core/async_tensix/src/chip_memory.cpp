@@ -139,6 +139,11 @@ namespace hpx::tensix::experimental {
         // Takes the window of a slot when it is used first
         void take(slot& s)
         {
+            // For the writes through the other windows: if this throws, the
+            // thread may continue on another core, already while HPX creates
+            // the exception (it collects the backtrace on another thread)
+            hpx::atomic_thread_fence(std::memory_order_seq_cst);
+
             unsigned const index =
                 first_window + static_cast<unsigned>(&s - slots.data());
             auto lock = std::make_unique<l2cpu::file>(
@@ -163,7 +168,10 @@ namespace hpx::tensix::experimental {
         void for_each_piece(std::uint32_t const x, std::uint32_t const y,
             std::uint64_t address, std::size_t const size_B, F&& f)
         {
-            detail::check(address % 4 == 0 && size_B % 4 == 0,
+            bool const aligned = address % 4 == 0 && size_B % 4 == 0;
+            if (!aligned)    // before throwing, as in take()
+                hpx::atomic_thread_fence(std::memory_order_seq_cst);
+            detail::check(aligned,
                 "chip_memory: addresses and sizes must be multiples of 4");
             std::size_t done = 0;
             while (done != size_B)
