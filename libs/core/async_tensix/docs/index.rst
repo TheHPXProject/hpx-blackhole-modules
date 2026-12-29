@@ -256,7 +256,10 @@ An application that uses ``tt_metal_replay`` itself, for instance to read and wr
 tensors in the card's memory between the replays, reaches the chip through
 ``chip_memory`` from ``hpx/async_tensix/chip_memory.hpp``, the ``DeviceMemory`` of
 ``tt_metal_replay``. That header includes those of ``tt_metal_replay``, so it has to be
-included explicitly, and the application links with ``TT::Metalium::Replay``.
+included explicitly, and the application links with ``TT::Metalium::Replay``. The
+process mustn't be confined to some of the CPUs of its node by a cpuset (HPX's own
+binding is fine): ``chip_memory`` waits on each of them for the writes of an earlier
+program before it uses a window, and throws if it can't.
 
 .. warning::
 

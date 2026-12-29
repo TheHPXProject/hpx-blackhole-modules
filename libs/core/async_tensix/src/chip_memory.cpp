@@ -6,6 +6,7 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/chip_memory.hpp>
+#include <hpx/async_tensix/detail/fence_each_core.hpp>
 #include <hpx/async_tensix/detail/tensix_tile.hpp>
 #include <hpx/modules/execution_base.hpp>
 #include <hpx/modules/type_support.hpp>
@@ -144,6 +145,14 @@ namespace hpx::tensix::experimental {
                 "/run/hpx-tensix-window-" + std::to_string(index), O_CREAT);
             detail::check(::flock(lock->get(), LOCK_EX | LOCK_NB) == 0,
                 "another program uses this window");
+
+            // The program that had the window before may have been killed, with
+            // stores still on their way through it: they could go to the wrong
+            // tile if it moved now. No new ones can come, as the lock is free
+            // only once that program has ended. For each window, as its
+            // program may have ended after the ones before were taken.
+            detail::fence_each_core();
+
             s.window = std::make_unique<l2cpu::window>(memory, index);
             s.lock = HPX_MOVE(lock);
         }

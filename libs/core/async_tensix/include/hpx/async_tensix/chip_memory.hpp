@@ -57,7 +57,9 @@ namespace hpx::tensix::experimental {
         static constexpr unsigned default_num_windows = 32;
 
         /// Throws unless this is an L2CPU of a Blackhole card. Takes the
-        /// windows only when they are used first.
+        /// windows only when they are used first. Taking one waits for the
+        /// stores that an earlier program has left behind on any core of this
+        /// node, and throws if it can't run on all of them.
         explicit chip_memory(unsigned first_window = default_first_window,
             unsigned num_windows = default_num_windows);
         ~chip_memory() override;
