@@ -75,6 +75,10 @@ namespace hpx::tensix::experimental {
         void write(std::uint32_t noc_x, std::uint32_t noc_y,
             std::uint64_t address, void const* src,
             std::size_t size_B) override;
+        /// The same. With 64 bytes or more, the words may be read in any order
+        /// and with vector loads: only for memory. Read registers, and what has
+        /// to be read before or after something else, in calls of their own of
+        /// less than 64 bytes.
         void read(std::uint32_t noc_x, std::uint32_t noc_y,
             std::uint64_t address, void* dst, std::size_t size_B) override;
 
