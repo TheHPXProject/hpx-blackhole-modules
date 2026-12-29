@@ -48,7 +48,9 @@ namespace hpx::tensix::experimental {
     ///
     /// Only for the tiles a handover names: an access to a tile without a
     /// clock is never answered, and can block the node until the card is
-    /// reset. Not for use by several threads at once.
+    /// reset. Not for use by several threads at once. Call fence() before the
+    /// HPX thread is suspended in any other way than by yield(): it may continue
+    /// on another core, whose fences don't wait for the writes of this one.
     HPX_CXX_CORE_EXPORT class HPX_CORE_EXPORT chip_memory final
       : public tt::tt_metal::replay::DeviceMemory
     {

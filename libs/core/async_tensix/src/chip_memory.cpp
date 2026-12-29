@@ -237,6 +237,9 @@ namespace hpx::tensix::experimental {
 
     void chip_memory::yield()
     {
+        // The thread may continue on another core, whose fences don't wait for
+        // the writes of this one.
+        hpx::atomic_thread_fence(std::memory_order_seq_cst);
         hpx::execution_base::this_thread::yield("tensix::chip_memory::yield");
     }
 }    // namespace hpx::tensix::experimental

@@ -117,6 +117,10 @@ namespace hpx::tensix::experimental {
             data_->list.update_args(queue.queue, patch);
         }
         data_->list.replay(queue.queue, queue.handover.workers);
+
+        // The caller may be suspended next and continue on another core, see
+        // chip_memory
+        queue.memory.fence();
     }
 
     std::uint8_t replayed_command_list::cq_id() const
