@@ -13,12 +13,12 @@
 
 #include "l2cpu_window.hpp"
 #include "read_words.hpp"
+#include "write_words.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <memory>
 #include <string>
@@ -211,13 +211,7 @@ namespace hpx::tensix::experimental {
         data_->for_each_piece(noc_x, noc_y, address, size_B,
             [&](data::slot& s, l2cpu::word* to, std::size_t const offset,
                 std::size_t const n) {
-                // single 32-bit stores; src needn't be aligned
-                for (std::size_t i = 0; i != n; ++i)
-                {
-                    std::uint32_t value;
-                    std::memcpy(&value, bytes + offset + 4 * i, 4);
-                    to[i] = value;
-                }
+                detail::write_words(to, bytes + offset, n);
                 s.written = to + n - 1;
             });
     }

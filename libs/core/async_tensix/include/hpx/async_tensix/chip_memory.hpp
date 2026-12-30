@@ -71,14 +71,16 @@ namespace hpx::tensix::experimental {
         chip_memory& operator=(chip_memory const&) = delete;
         chip_memory& operator=(chip_memory&&) = delete;
 
-        /// \a address and \a size_B are multiples of 4.
+        /// \a address and \a size_B are multiples of 4. Writes of 64 bytes or
+        /// more are only for memory: they use vector stores, and their words
+        /// may arrive in any order. Write registers in calls of less than 64
+        /// bytes. What has to arrive before something else needs a call of its
+        /// own and fence() between the two.
         void write(std::uint32_t noc_x, std::uint32_t noc_y,
             std::uint64_t address, void const* src,
             std::size_t size_B) override;
-        /// The same. With 64 bytes or more, the words may be read in any order
-        /// and with vector loads: only for memory. Read registers, and what has
-        /// to be read before or after something else, in calls of their own of
-        /// less than 64 bytes.
+        /// The same for reads: 64 bytes or more are read with vector loads, in
+        /// any order.
         void read(std::uint32_t noc_x, std::uint32_t noc_y,
             std::uint64_t address, void* dst, std::size_t size_B) override;
 
