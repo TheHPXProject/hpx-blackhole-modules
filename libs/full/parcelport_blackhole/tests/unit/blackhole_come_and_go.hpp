@@ -210,6 +210,24 @@ inline void come_and_go_leave()
 }
 HPX_PLAIN_ACTION(come_and_go_leave, come_and_go_leave_action)
 
+// Asks a worker to leave as well, and to give up on a message halfway while
+// it does (blackhole_message_given_up): the message goes to the given peer,
+// whose process is stopped (SIGSTOP) for a while, see the worker. Both are set
+// before the flag, which publishes them.
+inline hpx::id_type come_and_go_given_up_peer;
+inline std::int64_t come_and_go_given_up_pid = 0;
+inline std::atomic<bool> come_and_go_give_up_requested{false};
+
+inline void come_and_go_leave_giving_up(
+    hpx::id_type const& peer, std::int64_t const pid)
+{
+    come_and_go_given_up_peer = peer;
+    come_and_go_given_up_pid = pid;
+    come_and_go_give_up_requested.store(true, std::memory_order_release);
+}
+HPX_PLAIN_ACTION(
+    come_and_go_leave_giving_up, come_and_go_leave_giving_up_action)
+
 // --files and --nodes as given to this program, kept for the workers that it
 // launches (see come_and_go_worker_arguments); empty if they aren't given.
 inline std::string come_and_go_files, come_and_go_nodes;

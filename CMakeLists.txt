@@ -24,10 +24,10 @@ if(NOT HPX_COMMIT)
   # pieces of a message (8945), hpx::traits::needs_preprocessing (8923), peers
   # that come and go in the mailbox parcelports (8996), the parcel handler
   # choosing again when a parcelport's reach changes (9013),
-  # parcelport::locality_fenced (9018), and queued parcels sent through another
-  # parcelport when a link is lost (9060). The nightly CI runs use master
-  # instead.
-  set(HPX_COMMIT "65df73554523cbf24fc25d09054beb23b8511cfd")
+  # parcelport::locality_fenced (9018), queued parcels sent through another
+  # parcelport when a link is lost (9060), and receivers that drop a message
+  # whose sender has given it up (9189). The nightly CI runs use master instead.
+  set(HPX_COMMIT "2a388785eedd4d7cce1f6ccf8e05d097dda2fad2")
 endif()
 
 enable_testing()
