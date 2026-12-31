@@ -390,6 +390,44 @@ if(HPX_WITH_PARCELPORT_TCP)
       )
     endforeach()
 
+    # A node that leaves gives up on a message halfway, as the receiver is
+    # stopped (SIGSTOP) for a while: the receiver has to drop the message, or
+    # the node waits for it forever. The heartbeat timeout is long, as nobody
+    # may take the stopped receiver for dead.
+    add_hpx_executable(
+      blackhole_message_given_up_test INTERNAL_FLAGS
+      SOURCES blackhole_message_given_up.cpp blackhole_come_and_go.hpp
+      DEPENDENCIES process_component
+      EXCLUDE_FROM_ALL
+      FOLDER "Tests/Unit/Modules/Full/ParcelportBlackhole"
+    )
+
+    add_hpx_unit_test(
+      "modules.parcelport_blackhole" blackhole_message_given_up
+      LOCALITIES 1
+      THREADS_PER_LOCALITY 2
+      PARCELPORTS tcp
+      RUN_SERIAL
+      TIMEOUT 300
+      ARGS --launch=$<TARGET_FILE:blackhole_come_and_go_worker>
+    )
+
+    set(message_given_up_environment
+        HPX_PARCELPORT_BLACKHOLE_NODES=2 HPX_PARCELPORT_BLACKHOLE_HOST=1
+        HPX_PARCELPORT_BLACKHOLE_DEVICE=${come_and_go_files}_message_given_up
+        HPX_PARCELPORT_BLACKHOLE_PEER_TIMEOUT=30
+    )
+
+    set_tests_properties(
+      tests.unit.modules.parcelport_blackhole.blackhole_message_given_up
+      PROPERTIES ENVIRONMENT "${message_given_up_environment}"
+    )
+
+    add_hpx_pseudo_dependencies(
+      tests.unit.modules.parcelport_blackhole.blackhole_message_given_up
+      blackhole_come_and_go_worker
+    )
+
     # The host is killed: its block is kept until the node has stopped writing
     # there, or was silent for peer_timeout. The test starts the host itself.
     add_hpx_executable(
