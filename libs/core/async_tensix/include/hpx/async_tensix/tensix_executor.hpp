@@ -21,7 +21,9 @@
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/execution.hpp>
 #include <hpx/modules/execution_base.hpp>
+#include <hpx/modules/executors.hpp>
 #include <hpx/modules/futures.hpp>
+#include <hpx/modules/threading_base.hpp>
 #include <hpx/modules/timing.hpp>
 
 #include <chrono>
@@ -88,6 +90,31 @@ namespace hpx::tensix::experimental {
         constexpr auto as_kernel(F const& f, std::vector<target> const& targets)
         {
             return kernel_of<F>::call(f, targets);
+        }
+
+        // The owner first, so that it is destroyed after the targets, which
+        // refer to its cores
+        HPX_CXX_CORE_EXPORT struct owned_targets
+        {
+            std::shared_ptr<void const> owner;
+            std::vector<target> targets;
+        };
+
+        // Destroying a core waits for its program to stop, which polling finds
+        // out. What runs at the end of a command runs while polling, so it
+        // leaves that to an HPX thread.
+        HPX_CXX_CORE_EXPORT inline void release(owned_targets const* p)
+        {
+            if (hpx::threads::get_self_ptr() == nullptr &&
+                hpx::get_worker_thread_num() != std::size_t(-1))
+            {
+                hpx::parallel::execution::post(
+                    hpx::execution::parallel_executor(), [p] { delete p; });
+            }
+            else
+            {
+                delete p;
+            }
         }
 
         // Lets an HPX thread wait for commands. It lives on the stack of that
@@ -244,15 +271,9 @@ namespace hpx::tensix::experimental {
         tensix_executor(
             std::vector<target> targets, std::shared_ptr<void const> owner)
         {
-            // The owner first, so that it is destroyed after the targets,
-            // which refer to its cores
-            struct owned
-            {
-                std::shared_ptr<void const> owner;
-                std::vector<target> targets;
-            };
-            auto const o = std::make_shared<owned const>(
-                owned{HPX_MOVE(owner), HPX_MOVE(targets)});
+            std::shared_ptr<detail::owned_targets const> const o(
+                new detail::owned_targets{HPX_MOVE(owner), HPX_MOVE(targets)},
+                [](detail::owned_targets const* p) { detail::release(p); });
 
             // shares the ownership of o, and points to its targets
             targets_ =
@@ -283,6 +304,17 @@ namespace hpx::tensix::experimental {
         }
 
         /// \cond NOINTERNAL
+        // f(targets()), mostly without a copy of them
+        template <typename F>
+        decltype(auto) with_targets(F&& f) const
+        {
+            if (targets_ && (count_ == 0 || count_ >= targets_->size()))
+                return HPX_FORWARD(F, f)(*targets_);
+
+            std::vector<target> const targets = this->targets();
+            return HPX_FORWARD(F, f)(targets);
+        }
+
         friend bool operator==(
             tensix_executor const& lhs, tensix_executor const& rhs) noexcept
         {
@@ -404,11 +436,13 @@ namespace hpx::tensix::experimental {
         template <typename Kernel, typename... Ts>
         void post_kernel(Kernel const& k, Ts&&... ts) const
         {
-            auto const targets = this->targets();
-            auto const kernel = detail::as_kernel(k, targets);
-            core_of(targets.front())
-                .submit({kernel.make_command(HPX_FORWARD(Ts, ts)...),
-                    [](std::exception_ptr const&, std::uint32_t const*) {}, 0});
+            with_targets([&](std::vector<target> const& targets) {
+                auto const kernel = detail::as_kernel(k, targets);
+                core_of(targets.front())
+                    .submit({kernel.make_command(HPX_FORWARD(Ts, ts)...),
+                        [](std::exception_ptr const&, std::uint32_t const*) {},
+                        0});
+            });
         }
 
         template <typename Kernel, typename... Ts>
@@ -420,13 +454,16 @@ namespace hpx::tensix::experimental {
 
             return hpx::detail::try_catch_exception_ptr(
                 [&]() {
-                    auto const targets = this->targets();
-                    kernel_type const kernel = detail::as_kernel(k, targets);
-                    hpx::future<result_type> f;
-                    core_of(targets.front())
-                        .submit(
-                            make_invocation(kernel, f, HPX_FORWARD(Ts, ts)...));
-                    return f;
+                    return with_targets(
+                        [&](std::vector<target> const& targets) {
+                            kernel_type const kernel =
+                                detail::as_kernel(k, targets);
+                            hpx::future<result_type> f;
+                            core_of(targets.front())
+                                .submit(make_invocation(
+                                    kernel, f, HPX_FORWARD(Ts, ts)...));
+                            return f;
+                        });
                 },
                 [](std::exception_ptr&& ep) {
                     return hpx::make_exceptional_future<result_type>(
@@ -437,19 +474,22 @@ namespace hpx::tensix::experimental {
         template <typename Kernel, typename... Ts>
         auto sync_kernel(Kernel const& k, Ts&&... ts) const
         {
-            auto const targets = this->targets();
-            auto const kernel = detail::as_kernel(k, targets);
-            command const c = kernel.make_command(HPX_FORWARD(Ts, ts)...);
+            return with_targets([&](std::vector<target> const& targets) {
+                auto const kernel = detail::as_kernel(k, targets);
+                using kernel_type = std::decay_t<decltype(kernel)>;
+                command const c = kernel.make_command(HPX_FORWARD(Ts, ts)...);
 
-            // on the stack: see command_waiter for when the callback may use it
-            kernel_end end;
-            detail::command_waiter waiter(1);
-            core_of(targets.front())
-                .submit({c, make_callback(end, waiter),
-                    result_words<std::decay_t<decltype(kernel)>>()});
-            waiter.wait();
+                // on the stack: see command_waiter for when the callback may
+                // use it
+                kernel_end end;
+                detail::command_waiter waiter(1);
+                core_of(targets.front())
+                    .submit({c, make_callback(end, waiter),
+                        result_words<kernel_type>()});
+                waiter.wait();
 
-            return end.template get<std::decay_t<decltype(kernel)>>();
+                return end.template get<kernel_type>();
+            });
         }
 
     public:

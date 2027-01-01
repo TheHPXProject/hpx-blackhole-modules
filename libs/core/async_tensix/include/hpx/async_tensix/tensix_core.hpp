@@ -11,6 +11,7 @@
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/device_memory.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
+#include <hpx/modules/datastructures.hpp>
 #include <hpx/modules/functional.hpp>
 #include <hpx/modules/synchronization.hpp>
 
@@ -139,6 +140,8 @@ namespace hpx::tensix::experimental {
             std::exception_ptr error;
             std::uint32_t results[command::max_results];
         };
+        // mostly a few at a time
+        using finished_list = hpx::detail::small_vector<finished, 4>;
 
         struct running
         {
@@ -149,8 +152,9 @@ namespace hpx::tensix::experimental {
         std::uint32_t read_word(std::size_t offset);
         std::uint32_t read_completed();
         void send();
-        void poll(std::vector<finished>& done);
-        void fail_all(std::vector<finished>& done);
+        void poll(finished_list& done);
+        void expect(std::size_t commands);
+        void fail_all(finished_list& done);
 
         std::unique_ptr<device_memory> memory_;
         std::shared_ptr<detail::core_memory> used_;

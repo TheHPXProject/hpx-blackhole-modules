@@ -74,7 +74,7 @@ namespace hpx::tensix::experimental {
                 if (self.open.load(std::memory_order_relaxed) == 0)
                     return polling_status::idle;
 
-                std::vector<tensix_core::finished> done;
+                tensix_core::finished_list done;
                 if (!self.poll_some(done))
                     return polling_status::idle;
 
@@ -93,7 +93,7 @@ namespace hpx::tensix::experimental {
             // Poll up to cores_per_poll cores, from where the last worker
             // stopped; a core that another worker polls is skipped (see
             // tensix_core::poll). False if cores is being changed.
-            bool poll_some(std::vector<tensix_core::finished>& done)
+            bool poll_some(tensix_core::finished_list& done)
             {
                 pollers.fetch_add(1, std::memory_order_seq_cst);
 
@@ -387,11 +387,30 @@ namespace hpx::tensix::experimental {
         return value;
     }
 
+    // Called with mtx_ held, before the commands can end
+    void tensix_core::expect(std::size_t const commands)
+    {
+        detail::core_registry::get().open.fetch_add(
+            commands, std::memory_order_relaxed);
+        if (active_.empty())
+            progress_ = true;    // the timeout starts now
+    }
+
     void tensix_core::submit(invocation&& i)
     {
-        std::vector<invocation> v;
-        v.push_back(HPX_MOVE(i));
-        submit(HPX_MOVE(v));
+        std::exception_ptr error;
+        {
+            std::lock_guard<hpx::spinlock> l(mtx_);
+            error = error_;
+            if (!error)
+            {
+                expect(1);
+                waiting_.push_back(HPX_MOVE(i));
+                send();
+            }
+        }
+        if (error)
+            i.callback(error, nullptr);
     }
 
     void tensix_core::submit(std::vector<invocation>&& v)
@@ -402,11 +421,7 @@ namespace hpx::tensix::experimental {
             error = error_;
             if (!error)
             {
-                // before they can end
-                detail::core_registry::get().open.fetch_add(
-                    v.size(), std::memory_order_relaxed);
-                if (active_.empty())
-                    progress_ = true;    // the timeout starts now
+                expect(v.size());
                 std::move(v.begin(), v.end(), std::back_inserter(waiting_));
                 send();
             }
@@ -451,7 +466,7 @@ namespace hpx::tensix::experimental {
     }
 
     // Collect the commands that have ended.
-    void tensix_core::poll(std::vector<finished>& done)
+    void tensix_core::poll(finished_list& done)
     {
         std::unique_lock<hpx::spinlock> l(mtx_, std::try_to_lock);
         if (!l.owns_lock() || active_.empty())
@@ -514,7 +529,7 @@ namespace hpx::tensix::experimental {
     }
 
     // The Tensix core can't be used any more. Called with mtx_ held.
-    void tensix_core::fail_all(std::vector<finished>& done)
+    void tensix_core::fail_all(finished_list& done)
     {
         error_ = HPX_GET_EXCEPTION(hpx::error::kernel_error,
             "tensix_core::poll", "the Tensix core doesn't answer");
