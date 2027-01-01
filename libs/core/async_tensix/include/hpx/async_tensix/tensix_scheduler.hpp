@@ -17,6 +17,7 @@
 #include <hpx/modules/errors.hpp>
 #include <hpx/modules/execution.hpp>
 #include <hpx/modules/execution_base.hpp>
+#include <hpx/modules/executors.hpp>
 #include <hpx/modules/functional.hpp>
 #include <hpx/modules/timing.hpp>
 
@@ -26,6 +27,8 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <iterator>
+#include <ranges>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -348,6 +351,51 @@ namespace hpx::tensix::experimental {
             return {exec, HPX_MOVE(targets), HPX_MOVE(commands)};
         }
 
+        // Whether then runs a function in the application, after the kernels:
+        // the one that makes the result of a parallel algorithm
+        HPX_CXX_CORE_EXPORT template <typename F>
+        inline constexpr bool makes_algorithm_result_v = false;
+
+        // The commands for bulk with the indices 0 to count
+        HPX_CXX_CORE_EXPORT template <typename F>
+        struct bulk_sender_of
+        {
+            static bulk_sender call(tensix_executor const& exec,
+                std::size_t const count, F const& f)
+            {
+                return make_bulk_sender(exec, count, f);
+            }
+        };
+
+        // The chunks of a parallel algorithm, from HPX's
+        // explicit_scheduler_executor: one for each core at most
+        template <typename Shape, typename F>
+        struct bulk_sender_of<
+            hpx::execution::experimental::detail::shape_function<Shape, F>>
+        {
+            template <typename Function>
+            static bulk_sender call(
+                tensix_executor const& exec, std::size_t, Function const& f)
+            {
+                auto targets = exec.targets();
+                std::vector<command> commands;
+                auto const kernel = as_kernel(f.f, targets);
+                std::transform(std::ranges::begin(f.shape),
+                    std::ranges::end(f.shape), std::back_inserter(commands),
+                    [&](auto const& chunk) {
+                        return kernel.make_command(chunk);
+                    });
+                if (commands.size() > targets.size())
+                {
+                    HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
+                        "tensix_scheduler",
+                        "a parallel algorithm can have one chunk for each "
+                        "Tensix core at most");
+                }
+                return {exec, HPX_MOVE(targets), HPX_MOVE(commands)};
+            }
+        };
+
         ///////////////////////////////////////////////////////////////////////
         // The beginning of the work for a scheduler. It runs nothing itself.
         HPX_CXX_CORE_EXPORT struct schedule_sender
@@ -362,12 +410,12 @@ namespace hpx::tensix::experimental {
                 return {};
             }
 
+            // Alone it has nothing to run on a core, for instance when
+            // continues_on goes to the cores before the next kernel is known:
+            // it ends at once, where it was started.
             template <typename Receiver>
             auto connect(Receiver&& receiver) const
             {
-                static_assert(sizeof(Receiver) == 0,
-                    "a tensix_scheduler only runs kernels: follow schedule() "
-                    "with then(kernel) or bulk(count, kernel)");
                 return hpx::execution::experimental::connect(
                     hpx::execution::experimental::just(),
                     HPX_FORWARD(Receiver, receiver));
@@ -391,7 +439,12 @@ namespace hpx::tensix::experimental {
                 Sender&& sender, Env const&) const
             {
                 auto&& [tag, f, child] = sender;
-                if constexpr (is_first<decltype(child)>())
+                if constexpr (makes_algorithm_result_v<
+                                  std::decay_t<decltype(f)>>)
+                {
+                    return std::decay_t<Sender>(HPX_FORWARD(Sender, sender));
+                }
+                else if constexpr (is_first<decltype(child)>())
                 {
                     return child.exec.with_targets([&](std::vector<
                                                        target> const& targets) {
@@ -417,7 +470,7 @@ namespace hpx::tensix::experimental {
                 if constexpr (is_first<decltype(child)>())
                 {
                     auto&& [policy, count, f] = data;
-                    return make_bulk_sender(
+                    return bulk_sender_of<std::decay_t<decltype(f)>>::call(
                         child.exec, static_cast<std::size_t>(count), f);
                 }
                 else
@@ -577,6 +630,24 @@ namespace hpx::tensix::experimental {
             std::size_t const count) const
         {
             return tensix_scheduler(exec_.query(tag, count));
+        }
+
+        // the chunks of the parallel algorithms, as for tensix_executor
+        template <typename Parameters>
+        static constexpr std::size_t maximal_number_of_chunks(
+            Parameters&& params, std::size_t const cores,
+            std::size_t const count) noexcept
+        {
+            return tensix_executor::maximal_number_of_chunks(
+                HPX_FORWARD(Parameters, params), cores, count);
+        }
+        template <typename Parameters>
+        static constexpr std::size_t get_chunk_size(Parameters&& params,
+            hpx::chrono::steady_duration const& duration,
+            std::size_t const cores, std::size_t const count) noexcept
+        {
+            return tensix_executor::get_chunk_size(
+                HPX_FORWARD(Parameters, params), duration, cores, count);
         }
         /// \endcond
 

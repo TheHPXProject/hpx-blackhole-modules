@@ -185,6 +185,25 @@ only one command for each core, and one future:
     auto f = hpx::for_each_n(
         task, iterator(0), u.size(), update_halo_after(u, smooth{...}));
 
+``hpx::for_each`` and ``hpx::for_each_n`` also run on a ``tensix_scheduler``
+(see :ref:`async_tensix <modules_async_tensix>`). They return a sender then, so
+that they can be part of a chain:
+
+.. code-block:: c++
+
+    namespace ex = hpx::execution::experimental;
+    ex::explicit_scheduler_executor const exec{
+        tensix::tensix_scheduler(tensix::tensix_device)};
+    auto const on_cores = hpx::execution::par(hpx::execution::task).on(exec);
+
+    auto s = hpx::for_each(on_cores, v.begin(), v.end(), scale{2.0f}) |
+        ex::let_value([&](auto const&) {
+            return hpx::for_each(on_cores, v.begin(), v.end(), scale{3.0f});
+        });
+    hpx::this_thread::experimental::sync_wait(std::move(s));
+
+Only the policy with ``hpx::execution::task`` works there.
+
 The halo also has room before the first and after the last element of the vector.
 The application writes these elements with ``set_outer_halo(u, &before,
 &after)``. A function object then needs no checks for the ends.

@@ -20,6 +20,7 @@
 #include <hpx/async_tensix/kernel/zip_ptr.hpp>
 #include <hpx/async_tensix/target.hpp>
 #include <hpx/async_tensix/tensix_executor.hpp>
+#include <hpx/async_tensix/tensix_scheduler.hpp>
 #include <hpx/modules/algorithms.hpp>
 #include <hpx/modules/compute_local.hpp>
 #include <hpx/modules/datastructures.hpp>
@@ -358,6 +359,12 @@ namespace hpx::tensix::experimental { namespace detail {
                 std::decay_t<decltype(iteration)>>::call(iteration, targets);
         }
     };
+
+    // hpx::for_each and hpx::for_each_n on a tensix_scheduler return the
+    // iterator behind the last element, which needs no HPX thread
+    template <typename F, typename FwdIter>
+    inline constexpr bool makes_algorithm_result_v<
+        hpx::parallel::util::detail::foreach_result<F, FwdIter>> = true;
 
     // the chunks of hpx::for_each and hpx::for_each_n without projection
     template <typename Policy, typename F>

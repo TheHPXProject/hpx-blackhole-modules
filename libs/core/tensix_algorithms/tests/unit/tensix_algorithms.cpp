@@ -110,6 +110,47 @@ void test_for_each_index()
         HPX_TEST_EQ(result[i], i + (i >= 10 && i < 20 ? 1000u : 5u));
 }
 
+// the same algorithms as senders, on a tensix_scheduler
+void test_scheduler(tensix::tensix_executor const& cores)
+{
+    namespace ex = hpx::execution::experimental;
+    namespace tt = hpx::this_thread::experimental;
+
+    ex::explicit_scheduler_executor const exec{tensix::tensix_scheduler(cores)};
+    auto const task = hpx::execution::par(hpx::execution::task).on(exec);
+
+    constexpr std::size_t n = 1000;
+    vector<std::uint32_t> v(
+        n, 1u, allocator<std::uint32_t>(hpx::execution::par.on(cores)));
+
+    auto s = hpx::for_each(task, v.begin(), v.end(), multiply_element{3});
+    static_assert(ex::is_sender_v<decltype(s)>);
+    HPX_TEST(hpx::get<0>(*tt::sync_wait(std::move(s))) == v.end());
+
+    // in a chain: the next algorithm starts when the first one has ended
+    auto chain = hpx::for_each_n(task, v.begin(), n, increment_element{}) |
+        ex::let_value([&](auto const&) {
+            return hpx::for_each_n(task, v.begin(), n, multiply_element{2});
+        });
+    hpx::future<vector<std::uint32_t>::iterator> f =
+        ex::make_future(std::move(chain));
+    HPX_TEST(f.get() == v.end());
+
+    // with the arguments from another sender
+    auto last =
+        tt::sync_wait(ex::just(v.begin(), v.size(), increment_element{}) |
+            hpx::for_each_n(task));
+    HPX_TEST(hpx::get<0>(*last) == v.end());
+
+    // nothing to do
+    tt::sync_wait(
+        hpx::for_each(task, v.begin(), v.begin(), increment_element{}));
+
+    std::vector<std::uint32_t> const result = to_host(v);
+    HPX_TEST(std::ranges::all_of(
+        result, [](std::uint32_t const x) { return x == 9u; }));
+}
+
 void test_for_each_element()
 {
     vector<std::uint32_t> v(100, 1u);
@@ -993,6 +1034,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
         test_task();
         test_zip_plate();
         test_executor();
+        test_scheduler(tensix::tensix_executor());
         test_vector();
         test_memory();
 
@@ -1000,6 +1042,7 @@ int hpx_main(hpx::program_options::variables_map& vm)
             cores.push_back(make_core(vm, i));
         HPX_TEST_EQ(tensix::get_local_targets().size(), cores.size());
         test_num_cores(cores.size());
+        test_scheduler(tensix::tensix_executor());
         test_copy_to_core();
         test_halo();
         test_halo_task();
