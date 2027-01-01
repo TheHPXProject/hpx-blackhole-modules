@@ -336,7 +336,7 @@ namespace hpx::tensix::experimental {
 
             auto targets = exec.targets();
             std::size_t const size =
-                (count + targets.size() - 1) / targets.size();
+                count / targets.size() + (count % targets.size() != 0 ? 1 : 0);
 
             std::vector<command> commands;
             commands.reserve(targets.size());

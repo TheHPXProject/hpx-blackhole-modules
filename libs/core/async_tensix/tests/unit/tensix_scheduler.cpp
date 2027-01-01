@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <exception>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <type_traits>
@@ -167,6 +168,8 @@ void test_many_threads()
         });
     });
     hpx::wait_all(futures);
+    for (auto& f : futures)
+        f.get();    // throws if a kernel has failed
 }
 
 // a function that the program knows, with its data on the cores
@@ -219,6 +222,22 @@ void test_bulk(unsigned const num_cores)
         ex::make_future(exec.bulk_async_execute(f, n)).get();
         expect(n, base);
     }
+
+    // more indices than a program can count
+    bool caught = false;
+    try
+    {
+        tt::sync_wait(exec.bulk_async_execute(
+            set_values{
+                tensix::device_ptr<std::uint32_t>(tensix::data_address), 0},
+            (std::numeric_limits<std::size_t>::max)()));
+    }
+    catch (hpx::exception const& e)
+    {
+        caught = true;
+        HPX_TEST_EQ(e.get_error(), hpx::error::bad_parameter);
+    }
+    HPX_TEST(caught);
 
     // the kernels fail on all cores
     test_fails(ex::schedule(sched) | ex::bulk(40, unknown_function{}));
