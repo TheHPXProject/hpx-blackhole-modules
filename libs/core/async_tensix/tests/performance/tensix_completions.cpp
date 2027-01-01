@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "../common/test_cores.hpp"
+#include "../common/test_kernels.hpp"
 
 ///////////////////////////////////////////////////////////////////////////////
 // Memory that is asked for with operator new, in the whole process. Not inline,
@@ -267,6 +268,16 @@ int hpx_main(hpx::program_options::variables_map& vm)
         measure("16 at once: bulk_sync_execute", rounds * together, [&] {
             for (std::size_t i = 0; i != rounds; ++i)
                 exec.bulk_sync_execute(nothing_bulk, shape);
+        });
+        // one command for all of them
+        set_index<tensix::device_ptr<std::uint32_t>> const set{
+            tensix::device_ptr<std::uint32_t>(tensix::data_address), 0};
+        measure("16 at once: bulk_unchunked", rounds * together, [&] {
+            for (std::size_t i = 0; i != rounds; ++i)
+            {
+                hpx::this_thread::experimental::sync_wait(ex::schedule(sched) |
+                    ex::bulk_unchunked(ex::par, together, set));
+            }
         });
         measure("16 at once: counter", rounds * together, [&] {
             for (std::size_t i = 0; i != rounds; ++i)
