@@ -4,7 +4,7 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http:#www.boost.org/LICENSE_1_0.txt)
 
-set(tests tensix_core_pool tensix_executor)
+set(tests tensix_core_pool tensix_executor tensix_scheduler)
 
 # Need no Tensix core, so they aren't run in ttsim below
 set(host_tests tensix_card_node tensix_chunking_costs tensix_core_lock
@@ -13,6 +13,7 @@ set(host_tests tensix_card_node tensix_chunking_costs tensix_core_lock
 
 set(tensix_core_pool_PARAMETERS THREADS_PER_LOCALITY 4)
 set(tensix_executor_PARAMETERS THREADS_PER_LOCALITY 4)
+set(tensix_scheduler_PARAMETERS THREADS_PER_LOCALITY 4)
 
 foreach(test ${tests} ${host_tests})
   set(sources ${test}.cpp)
@@ -37,6 +38,14 @@ add_hpx_unit_test(
   PSEUDO_DEPS_NAME tensix_executor
   THREADS_PER_LOCALITY 4
   ARGS --hpx:ini=hpx.tensix.completion_reports!=0
+)
+
+# With one worker thread, which polls and runs everything else
+add_hpx_unit_test(
+  "modules.async_tensix" tensix_scheduler_one_thread
+  EXECUTABLE tensix_scheduler
+  PSEUDO_DEPS_NAME tensix_scheduler
+  THREADS_PER_LOCALITY 1
 )
 
 # The same with values configured for the Tensix cores
@@ -221,10 +230,14 @@ if(HPX_TENSIX_CXX_COMPILER AND HPX_TENSIX_OBJCOPY)
   )
 endif()
 
-# Kernels that tensix_executor refuses when it looks them up in their kernel
-# list: these must not compile, with the message of the static_assert that says
-# why (the test fails if they don't compile, or fail for another reason)
-set(compile_fail_tests fail_kernel_not_listed fail_call_ambiguous)
+# What tensix_executor and tensix_scheduler refuse: these must not compile, with
+# the message of the static_assert that says why (the test fails if they
+# compile, or fail for another reason)
+set(compile_fail_tests fail_bulk_chunked fail_call_ambiguous
+                       fail_function_after_kernel fail_kernel_not_listed
+)
+set(fail_bulk_chunked_MESSAGE "use bulk_unchunked instead of bulk_chunked")
+set(fail_function_after_kernel_MESSAGE "have to follow schedule")
 set(fail_kernel_not_listed_MESSAGE "isn't in the kernel list of its namespace")
 set(fail_call_ambiguous_MESSAGE
     "convert to the argument types of more than one"

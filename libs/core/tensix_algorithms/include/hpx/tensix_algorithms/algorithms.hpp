@@ -13,6 +13,7 @@
 
 #include <hpx/config.hpp>
 #include <hpx/async_tensix/detail/block_layout.hpp>
+#include <hpx/async_tensix/detail/range_command.hpp>
 #include <hpx/async_tensix/device_ptr.hpp>
 #include <hpx/async_tensix/kernel/kernel_list.hpp>
 #include <hpx/async_tensix/kernel/protocol.hpp>
@@ -33,9 +34,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #if defined(HPX_HAVE_TEXTUAL_STD_INCLUDES)
-#include <limits>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -217,7 +216,7 @@ namespace hpx::tensix::experimental { namespace detail {
                     static_cast<std::uint64_t>(*hpx::get<0>(chunk));
                 if (targets->size() != 1 && first != before)
                     throw_not_all();
-                return make_command(
+                return make_range_command(
                     function, first, count, targets->size() == 1 ? 0 : first);
             }
         }
@@ -228,7 +227,7 @@ namespace hpx::tensix::experimental { namespace detail {
         {
             std::size_t const block = get_block(p, count, before);
             auto const* const layout = p.layout();
-            return make_command(
+            return make_range_command(
                 for_each_element<F, device_ptr<T>>{
                     device_ptr<T>(layout->address()), function},
                 p.index(), count, block * layout->block_size());
@@ -310,27 +309,6 @@ namespace hpx::tensix::experimental { namespace detail {
             }
         }
 
-        // \param origin  the index of the first element that the core has
-        template <typename G>
-        static command make_command(G const& g, std::uint64_t const first,
-            std::uint64_t const count, std::uint64_t const origin)
-        {
-            // the program on the Tensix cores has signed indices
-            if (first + count > (std::numeric_limits<std::int32_t>::max)())
-            {
-                HPX_THROW_EXCEPTION(hpx::error::bad_parameter,
-                    "tensix_executor", "the indices must have 31 bits");
-            }
-
-            static_assert(function_layout<G>::before == block_arguments);
-            return add_function(command{function_operation<G>(),
-                                    {static_cast<std::uint32_t>(first),
-                                        static_cast<std::uint32_t>(count),
-                                        static_cast<std::uint32_t>(origin)},
-                                    command_status::success, {}},
-                g);
-        }
-
         // for zip_ptr, whose elements are in the memory of a core: their number
         // is small
         template <typename G>
@@ -341,14 +319,6 @@ namespace hpx::tensix::experimental { namespace detail {
                                     {static_cast<std::uint32_t>(count)},
                                     command_status::success, {}},
                 g);
-        }
-
-        template <typename G>
-        static command add_function(command c, G const& g)
-        {
-            std::memcpy(
-                c.arguments + function_layout<G>::before, &g, sizeof(G));
-            return c;
         }
 
         [[noreturn]] static void throw_not_all()

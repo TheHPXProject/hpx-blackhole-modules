@@ -136,6 +136,38 @@ as HPX doesn't know the entry); the poll then reads the core's mailbox. A core
 whose reports don't arrive fails as one that doesn't answer. ``simulated_memory`` reports to a word of the application, and
 ``ttsim_memory`` doesn't report.
 
+Kernels as senders
+==================
+
+``tensix_scheduler`` is a scheduler for the same cores. A kernel written as a
+function object runs on the first core with ``then``, and ``bulk`` or
+``bulk_unchunked`` run one that is called with an index on all cores, each with
+one block of the indices:
+
+.. code-block:: c++
+
+    namespace ex = hpx::execution::experimental;
+    tensix::tensix_scheduler sched(exec);
+
+    auto next = [&](float x) {
+        return ex::schedule(sched) | ex::then(scale{x, 3.0f});
+    };
+    hpx::future<float> f = ex::make_future(next(2.0f) | ex::let_value(next));
+
+Here the second kernel starts when the first one ends, without an HPX thread or
+a future in between. That is where senders save time: a single kernel followed
+by ``make_future`` or ``sync_wait`` costs as much as ``async_execute``.
+
+``bind_kernel`` makes such a function object of a kernel with a number, or of a
+lambda in a kernel list, and its arguments. The executor of HPX that returns
+senders takes this scheduler: ``ex::explicit_scheduler_executor(sched)``.
+
+Functions of the application can't run on this scheduler, so they have to come
+after ``continues_on`` with another one. Only the function of ``let_value`` and
+those that handle errors can follow a kernel directly. They run between two
+tasks on the worker thread that has seen the end of the kernel, so they must be
+short and must not wait.
+
 Kernels on the compute processors
 =================================
 
