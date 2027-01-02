@@ -25,9 +25,10 @@ if(NOT HPX_COMMIT)
   # that come and go in the mailbox parcelports (8996), the parcel handler
   # choosing again when a parcelport's reach changes (9013),
   # parcelport::locality_fenced (9018), queued parcels sent through another
-  # parcelport when a link is lost (9060), and receivers that drop a message
-  # whose sender has given it up (9189). The nightly CI runs use master instead.
-  set(HPX_COMMIT "2a388785eedd4d7cce1f6ccf8e05d097dda2fad2")
+  # parcelport when a link is lost (9060), receivers that drop a message whose
+  # sender has given it up (9189), and names for the functions that algorithms
+  # give to a scheduler (9285). The nightly CI runs use master instead.
+  set(HPX_COMMIT "fddac5a5b6cd82c7b4b4e9d19649474a60a0ea38")
 endif()
 
 enable_testing()
